@@ -1,1 +1,8 @@
-[]
+[
+  {
+    "name": "default",
+    "description": "Default target (eu-north-1)",
+    "account": "682334556313",
+    "region": "eu-north-1"
+  }
+]

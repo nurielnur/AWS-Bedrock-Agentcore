@@ -1,0 +1,6 @@
+REQUIREMENTS.md
+AGENTS.md
+PLAN.md
+*.txt
+trace.json
+.pytest_cache

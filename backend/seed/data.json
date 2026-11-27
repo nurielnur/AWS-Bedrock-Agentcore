@@ -1,0 +1,82 @@
+{
+  "customers": [
+    {
+      "customer_id": "CUST-001",
+      "name": "Alex Johnson",
+      "email": "alex.johnson@example.com",
+      "tier": "GOLD",
+      "member_since": "2023-04-12",
+      "preferred_contact": "email",
+      "order_ids": ["123", "124", "127"]
+    },
+    {
+      "customer_id": "CUST-002",
+      "name": "Maria Garcia",
+      "email": "maria.garcia@example.com",
+      "tier": "STANDARD",
+      "member_since": "2025-01-30",
+      "preferred_contact": "phone",
+      "order_ids": ["125", "126"]
+    }
+  ],
+  "orders": [
+    {
+      "order_id": "123",
+      "customer_id": "CUST-001",
+      "status": "DELAYED",
+      "placed_at": "2026-11-18",
+      "estimated_delivery": "2026-12-02",
+      "original_estimated_delivery": "2026-11-25",
+      "delay_reason": "Severe weather closed the carrier's Stockholm sorting hub; the parcel is held until it reopens.",
+      "carrier": "PostNord",
+      "tracking_number": "PN123456789SE",
+      "items": [{"product_id": "PROD-002", "name": "Smart Watch", "quantity": 1, "unit_price": 249.99}],
+      "total_cents": 24999,
+      "refunded_cents": 0
+    },
+    {
+      "order_id": "124",
+      "customer_id": "CUST-001",
+      "status": "DELIVERED",
+      "placed_at": "2026-11-02",
+      "delivered_at": "2026-11-06",
+      "carrier": "DHL",
+      "tracking_number": "DHL5550001234",
+      "items": [{"product_id": "PROD-001", "name": "Wireless Headphones", "quantity": 1, "unit_price": 79.99}],
+      "total_cents": 7999,
+      "refunded_cents": 0
+    },
+    {
+      "order_id": "125",
+      "customer_id": "CUST-002",
+      "status": "PROCESSING",
+      "placed_at": "2026-11-26",
+      "estimated_delivery": "2026-12-01",
+      "items": [{"product_id": "PROD-004", "name": "USB-C Hub", "quantity": 2, "unit_price": 54.99}],
+      "total_cents": 10998,
+      "refunded_cents": 0
+    },
+    {
+      "order_id": "126",
+      "customer_id": "CUST-002",
+      "status": "DELIVERED",
+      "placed_at": "2026-10-15",
+      "delivered_at": "2026-10-20",
+      "carrier": "UPS",
+      "tracking_number": "1Z999AA10123456784",
+      "items": [{"product_id": "PROD-005", "name": "Mechanical Keyboard", "quantity": 50, "unit_price": 129.99}],
+      "total_cents": 649950,
+      "refunded_cents": 0
+    },
+    {
+      "order_id": "127",
+      "customer_id": "CUST-001",
+      "status": "CANCELLED",
+      "placed_at": "2026-11-10",
+      "cancelled_at": "2026-11-11",
+      "items": [{"product_id": "PROD-003", "name": "Laptop Stand", "quantity": 1, "unit_price": 39.99}],
+      "total_cents": 3999,
+      "refunded_cents": 3999
+    }
+  ]
+}

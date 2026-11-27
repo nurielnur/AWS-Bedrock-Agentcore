@@ -1,3 +1,81 @@
 {
-  "targets": {}
+  "targets": {
+    "default": {
+      "resources": {
+        "runtimes": {
+          "CustomerSupport": {
+            "runtimeId": "CustomerSupport_CustomerSupport-Cwz8pWB3vz",
+            "runtimeArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:runtime/CustomerSupport_CustomerSupport-Cwz8pWB3vz",
+            "roleArn": "arn:aws:iam::682334556313:role/AgentCore-CustomerSupport-ApplicationAgentCustomerS-pIOIunI3ot26"
+          }
+        },
+        "memories": {
+          "SharedMemory": {
+            "memoryId": "CustomerSupport_SharedMemory-Va4DJK4Sg6",
+            "memoryArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:memory/CustomerSupport_SharedMemory-Va4DJK4Sg6"
+          }
+        },
+        "gateways": {
+          "my-gateway-secure": {
+            "gatewayId": "customersupport-my-gateway-secure-h3wokspvpa",
+            "gatewayArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa",
+            "gatewayUrl": "https://customersupport-my-gateway-secure-h3wokspvpa.gateway.bedrock-agentcore.eu-north-1.amazonaws.com",
+            "targets": {
+              "ProcessRefund": {
+                "targetId": "WLY4Y6A9T5"
+              },
+              "WarrantyCheck": {
+                "targetId": "MJYUVNWCBP"
+              }
+            }
+          }
+        },
+        "credentials": {
+          "gateway-egress-oauth": {
+            "credentialProviderArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:token-vault/default/oauth2credentialprovider/gateway-egress-oauth",
+            "clientSecretArn": "arn:aws:secretsmanager:eu-north-1:682334556313:secret:bedrock-agentcore-identity!default/oauth2/gateway-egress-oauth-e22c9767-8OcjCc",
+            "callbackUrl": "https://bedrock-agentcore.eu-north-1.amazonaws.com/identities/oauth2/callback/31438ab2-fb09-4a6f-afdf-7069c208cf58"
+          }
+        },
+        "onlineEvalConfigs": {
+          "QualityMonitor": {
+            "onlineEvaluationConfigId": "CustomerSupport_QualityMonitor-mJ11PHE2e2",
+            "onlineEvaluationConfigArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:online-evaluation-config/CustomerSupport_QualityMonitor-mJ11PHE2e2",
+            "agent": "CustomerSupport"
+          }
+        },
+        "policyEngines": {
+          "CustomerSupportPolicyEngine": {
+            "policyEngineId": "CustomerSupport_CustomerSupportPolicyEngine-2kx62c4a9k",
+            "policyEngineArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:policy-engine/CustomerSupport_CustomerSupportPolicyEngine-2kx62c4a9k"
+          }
+        },
+        "policies": {
+          "CustomerSupportPolicyEngine/refund_limit_policy": {
+            "policyId": "refund_limit_policy-g43uw_f4aj",
+            "policyArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:policy-engine/CustomerSupport_CustomerSupportPolicyEngine-2kx62c4a9k/policy/refund_limit_policy-g43uw_f4aj",
+            "engineName": "CustomerSupportPolicyEngine"
+          },
+          "CustomerSupportPolicyEngine/warranty_check_policy": {
+            "policyId": "warranty_check_policy-9l8x7fc5d3",
+            "policyArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:policy-engine/CustomerSupport_CustomerSupportPolicyEngine-2kx62c4a9k/policy/warranty_check_policy-9l8x7fc5d3",
+            "engineName": "CustomerSupportPolicyEngine"
+          }
+        },
+        "harnesses": {
+          "OrderResearch": {
+            "harnessId": "CustomerSupport_OrderResearch-SStfmMVthb",
+            "harnessArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:harness/CustomerSupport_OrderResearch-SStfmMVthb",
+            "roleArn": "arn:aws:iam::682334556313:role/CustomerSupport_OrderResearch",
+            "status": "READY",
+            "harnessVersion": 1,
+            "agentRuntimeArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:runtime/harness_CustomerSupport_OrderResearch-C5gJi4DPvJ",
+            "provisioner": "cloudformation"
+          }
+        },
+        "stackName": "AgentCore-CustomerSupport-default",
+        "deployHash": "b9c5d7cdf58a2d1f"
+      }
+    }
+  }
 }

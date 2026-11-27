@@ -1,0 +1,31 @@
+{
+  "name": "OrderResearch",
+  "model": {
+    "provider": "bedrock",
+    "modelId": "eu.amazon.nova-2-lite-v1:0"
+  },
+  "systemPrompt": "You are an order research specialist. Help customers investigate order issues, check warranties, and produce detailed analysis reports. Always be thorough and provide structured summaries. Save reports to /tmp/ when asked.",
+  "tools": [
+    {
+      "name": "my-gateway-secure",
+      "type": "agentcore_gateway",
+      "config": {
+        "agentCoreGateway": {
+          "gatewayArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa",
+          "outboundAuth": {
+            "oauth": {
+              "providerArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:token-vault/default/oauth2credentialprovider/CustomerSupport_default_gateway-egress-oauth",
+              "scopes": [
+                "default-m2m-resource-server-bb62f1d0/read"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "skills": [],
+  "memory": {
+    "mode": "disabled"
+  }
+}

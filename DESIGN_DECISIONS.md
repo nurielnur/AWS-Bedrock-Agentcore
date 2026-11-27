@@ -1,0 +1,203 @@
+# Design Decisions
+
+This document explains the main technical choices in the Customer Support Agent: what was chosen, what alternatives
+were considered, and why. It is updated as each phase of [PLAN.md](PLAN.md) is completed.
+
+Status legend: **Implemented** = in the current code/config. **Planned** = decided, not yet built.
+
+---
+
+## 1. Agent Framework: Strands Agents
+
+**Status:** Implemented
+
+**Choice:** Strands Agents SDK running inside `BedrockAgentCoreApp` (`app/CustomerSupport/main.py`).
+
+**Alternatives:** LangGraph, OpenAI Agents SDK, a custom tool-calling loop.
+
+**Why:**
+- Required by the assignment (AgentCore Runtime + Strands).
+- Native MCP client support, so Gateway tools are added to the agent without custom glue code.
+- Built-in AgentCore Memory session manager integration.
+- Emits OpenTelemetry spans (`invoke_agent`, `execute_tool`, `chat`) out of the box, which feeds observability.
+
+## 2. Hosting: AgentCore Runtime, CodeZip, Python 3.13
+
+**Status:** Implemented
+
+**Choice:** `build: CodeZip`, `runtimeVersion: PYTHON_3_13`, `networkMode: PUBLIC`, `protocol: HTTP`.
+
+**Alternatives:** Container build; VPC network mode.
+
+**Why:**
+- CodeZip needs no Dockerfile or ECR repository and deploys faster; the agent has no native dependencies that require a custom image.
+- PUBLIC network mode is sufficient because all backends (Gateway, Memory, Bedrock) are AWS-managed endpoints reached over IAM/OAuth. VPC mode would add NAT and endpoint cost without a security benefit here.
+
+## 3. Model: Amazon Nova 2 Lite (`eu.amazon.nova-2-lite-v1:0`)
+
+**Status:** Implemented
+
+**Choice:** Bedrock model via the EU cross-region inference profile.
+
+**Alternatives:** Claude models on Bedrock, larger Nova models.
+
+**Why:**
+- Low cost and latency for a support use case with simple tool selection.
+- EU inference profile keeps inference inside EU regions, matching the deployment region (`eu-north-1`).
+- Accessed through the runtime IAM role, so no model API keys are stored.
+
+> Trade-off: a smaller model is more likely to pick the wrong tool or loop. This is mitigated by clear tool descriptions, a loop guard (Planned, PLAN 3.4), and server-side policy enforcement that does not depend on model behavior.
+
+## 4. Tool Exposure: AgentCore Gateway + MCP with Lambda Targets
+
+**Status:** Implemented (2 tools); Planned (order and customer tools, PLAN 2.1–2.2)
+
+**Choice:** Business tools run as Lambda functions behind AgentCore Gateway and are called over MCP.
+
+**Alternatives:** Local `@tool` functions inside the agent process; direct API calls from the agent.
+
+**Why:**
+- Required by the assignment.
+- Moves business logic and side effects (refunds) out of the agent process, so they are governed by Gateway authentication and Cedar policy rather than by the prompt.
+- Tools can be versioned, deployed and secured independently of the agent.
+- `enableSemanticSearch: true` lets the agent discover tools as the tool list grows.
+
+Local tools (`get_return_policy`, `get_product_info`) remain in-process because they are read-only static lookups with no security impact.
+
+## 5. Authentication: Cognito JWT (CUSTOM_JWT) on Runtime and Gateway
+
+**Status:** Implemented
+
+**Choice:** Inbound auth on both the Runtime and the Gateway uses a Cognito user pool via `customJwtAuthorizer`. The caller's bearer token is forwarded to the Gateway.
+
+**Alternatives:** IAM SigV4 auth; API keys.
+
+**Why:**
+- End-user identity (`sub`) is available inside the agent and at the Gateway, so Cedar policies can reason about the principal (`AgentCore::OAuthUser`).
+- No long-lived credentials: tokens are short-lived and validated by AgentCore against the Cognito discovery URL.
+- The same `sub` is used as the Memory `actorId`, giving per-user memory isolation.
+
+The agent decodes the JWT without verifying the signature only to read `sub`; signature verification has already been performed by the Runtime authorizer before the request reaches the code.
+
+**Invocation input is validated before the agent runs** (`main.py`):
+- Missing or malformed bearer token, or a token without `sub` → **HTTP 401**. There is no fallback to `email` or a default user, so memory is always keyed by the stable subject and a request can never fall into another user's or a shared namespace.
+- `prompt` must be a non-empty string of at most 4,000 characters → otherwise **HTTP 400**. The length cap bounds token cost and the size of prompt-injection payloads.
+- Caller-supplied message histories are not accepted; the conversation is rebuilt only from server-side Memory, so a caller cannot inject fake assistant or tool turns.
+- The entrypoint validates first and then returns the response stream, so errors reach the caller as real 4xx responses instead of a stream that breaks after it has started.
+
+## 6. Outbound Credentials: AgentCore Identity OAuth Provider
+
+**Status:** Implemented
+
+**Choice:** `gateway-egress-oauth` OAuth2 credential provider (client credentials stored in the AgentCore token vault / Secrets Manager).
+
+**Alternatives:** Client secret in environment variables or code.
+
+**Why:**
+- Satisfies "do not hardcode long-lived credentials".
+- Secrets live in Secrets Manager, are fetched at runtime, and never appear in the repository (`.env.local` is gitignored and used only for local development).
+
+## 7. Authorization: AgentCore Policy + Cedar in ENFORCE Mode
+
+**Status:** Implemented
+
+**Choice:** `CustomerSupportPolicyEngine` attached to the Gateway in `ENFORCE` mode, with Cedar policies evaluated on every tool call:
+
+| Policy | Rule |
+|---|---|
+| `refund_limit_policy` | permit `process_refund` when principal is an `OAuthUser` and `0 < amount <= 1000` |
+| `warranty_check_policy` | permit `check_warranty` for any `OAuthUser` |
+| *(default)* | everything not permitted is denied, so `amount > 1000` → DENY |
+
+- **Inclusive limit.** The requirement is "≤ $1,000 → ALLOW", so the rule is `<= 1000`; exactly $1,000 is allowed.
+- **Positive amount.** `amount > 0` blocks zero and negative refunds, which a manipulated model could otherwise request.
+- **Authenticated principals only.** Refunds, like warranty checks, require a user identity from Cognito.
+- **Reason policy removed.** An earlier `forbid` rule denied any refund whose reason did not contain "defective". It blocked valid refunds under $1,000 (e.g. "wrong product") and made the $5,000 DENY ambiguous (denied for the reason, not the amount). Refund reasons will be validated by the refund backend instead (PLAN 2.4).
+
+**Alternatives:** Limit checks in the system prompt; checks only inside the Lambda.
+
+**Why:**
+- Prompt instructions can be overridden by prompt injection. Enforcement at the Gateway is deterministic and outside the LLM's control: even if the model requests `refund(5000)`, the call is denied before it reaches the backend.
+- Default-deny: tools without a `permit` policy are not callable.
+- Policies are declarative and auditable in `agentcore.json`.
+
+*(Planned, PLAN 2.4)* The refund Lambda will also validate the amount (defense in depth), so a policy misconfiguration alone does not allow an over-limit refund.
+
+## 8. Memory: AgentCore Memory with USER_PREFERENCE + SEMANTIC + SUMMARIZATION
+
+**Status:** Implemented (live cross-session evidence pending deploy, PLAN 4.1)
+
+**Choice:** `SharedMemory` with three long-term strategies and 30-day event expiry:
+
+| Strategy | Namespace | Holds |
+|---|---|---|
+| USER_PREFERENCE | `/users/{actorId}/preferences` | Explicit preferences ("my preferred region is eu-west-1") |
+| SEMANTIC | `/users/{actorId}/facts` | Other facts learned about the customer |
+| SUMMARIZATION | `/summaries/{actorId}/{sessionId}` | One summary per session |
+
+Retrieval (`app/CustomerSupport/memory/session.py`) searches `/users/{actorId}/preferences` (top 5), `/users/{actorId}/facts` (top 3) and the prefix `/summaries/{actorId}/` (top 2, all of the user's sessions), and injects matches into the prompt inside `<user_context>`.
+
+**Alternatives:** Short-term memory only; SEMANTIC only; storing preferences in a custom database.
+
+**Why:**
+- **Keyed by user, not session.** Every long-term namespace uses `actorId` (the verified JWT `sub`), so what is learned in session A is visible in session B, and users can never read each other's memory.
+- **USER_PREFERENCE for preferences.** It is the strategy built for statements of preference, so the required region scenario does not depend on the general fact extractor happening to pick it up. SEMANTIC stays for other facts.
+- **Summaries read across sessions.** Retrieval uses `/summaries/{actorId}/` as a hierarchical prefix, so earlier sessions' summaries are recalled, not only the current one. Fewer results (2) and a higher relevance bar (0.4) keep summaries from crowding out precise preferences.
+- **Small `top_k` and a relevance threshold (0.3).** Retrieved context is added to every turn, so only a few relevant records are injected to limit tokens and avoid irrelevant facts misleading the model.
+- **Managed extraction.** No custom storage or retrieval code. Extraction is asynchronous (typically within a minute or two), which is why the scenario test polls for the record before opening session B.
+- **30-day expiry** limits retention of customer conversation data.
+- **Recalled facts are treated as possibly wrong.** The system prompt tells the agent to ask rather than assert, reducing hallucinated product ownership.
+
+**One agent per session and user.** The agent holds its memory session manager and the caller's gateway token, so `main.py` keeps a bounded cache keyed by `(session_id, user_id)` instead of a single global. A refreshed token rebuilds the agent (history is restored from Memory). In the deployed Runtime each session already runs in its own microVM; the cache matters for `agentcore dev`, which serves every session from one process.
+
+**Fails loudly when unconfigured.** If `MEMORY_SHAREDMEMORY_ID` is missing, the agent logs a warning that it is running without memory instead of silently degrading.
+
+## 9. Reliability: Idempotency Keys + Exponential Backoff
+
+**Status:** Planned (PLAN 3.1–3.2)
+
+**Choice:** `refund_customer` accepts an `idempotency_key`; the backend stores the result in DynamoDB with a conditional write and returns the stored result on retry. Retryable failures use exponential backoff with jitter.
+
+**Why:** *(to be completed when implemented)*
+
+## 10. Observability: OpenTelemetry → CloudWatch + Online Evaluation
+
+**Status:** Implemented (failure investigation Planned, PLAN 6)
+
+**Choice:** `aws-opentelemetry-distro` exports traces to CloudWatch / X-Ray; `QualityMonitor` online eval scores GoalSuccessRate, Correctness and ToolSelectionAccuracy on 100% of sessions.
+
+**Alternatives:** Plain log statements only.
+
+**Why:**
+- Traces connect the agent span to model calls, MCP tool calls and memory calls, so a failure can be located to a specific span.
+- ToolSelectionAccuracy directly surfaces the "wrong tool selection" failure scenario.
+
+> Trade-off: 100% sampling is fine for a demo workload but should be lowered in production for cost.
+
+## 11. Infrastructure as Code: AgentCore CLI + CDK
+
+**Status:** Implemented
+
+**Choice:** `agentcore.json` is the source of truth; `@aws/agentcore-cdk` L3 constructs deploy it.
+
+**Why:**
+- Reproducible deployments from a single declarative file.
+- Resource changes are reviewable in git diffs.
+
+## 12. Region: eu-north-1
+
+**Status:** Implemented
+
+**Why:** *(to be completed: e.g. data residency, account setup)*
+
+---
+
+## Open Decisions
+
+| Topic | Options | Decision |
+|---|---|---|
+| Refund reason policy | Remove / keep as an extra rule | **Removed** (see section 7) |
+| Idempotency store | DynamoDB / in-Lambda cache | TBD (PLAN 3.1) |
+| Frontend | Keep with secrets moved out / remove | TBD (PLAN 5.1) |
+| Exa AI web search | Remove / keep with justification | TBD (PLAN 5.2) |
+| `OrderResearch` harness | Keep and document / remove | TBD (PLAN 5.5) |
