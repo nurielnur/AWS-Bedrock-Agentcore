@@ -49,7 +49,8 @@ def invoke(prompt: str, session_id: str) -> str:
     result = subprocess.run(
         ["agentcore", "invoke", "--runtime", "CustomerSupport", "--session-id", session_id,
          "--bearer-token", TOKEN, "--json", prompt],
-        cwd=ROOT, capture_output=True, text=True, timeout=180, shell=os.name == "nt",
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=180, shell=os.name == "nt",
     )
     assert result.returncode == 0, f"invoke failed: {result.stderr or result.stdout}"
     try:
