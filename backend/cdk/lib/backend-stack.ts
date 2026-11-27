@@ -84,7 +84,9 @@ export class BackendStack extends cdk.Stack {
       functionName: FUNCTION_NAMES.orderStatus,
       handler: 'support_tools.orders.handler',
       description: 'Tool get_order_status: order details and delay reason',
-      environment: { ORDERS_TABLE: tableEnv.ORDERS_TABLE },
+      // Fault injection for the observability investigation (FAULT-* order IDs only).
+      // Remove FAULT_INJECTION in production.
+      environment: { ORDERS_TABLE: tableEnv.ORDERS_TABLE, FAULT_INJECTION: 'enabled' },
     });
     const customerInfo = this.toolFunction('CustomerInfo', {
       functionName: FUNCTION_NAMES.customerInfo,

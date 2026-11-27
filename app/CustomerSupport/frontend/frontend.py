@@ -1,4 +1,5 @@
 import json
+import os
 import uuid
 import urllib.parse
 from pathlib import Path
@@ -29,9 +30,10 @@ ssm_client = boto3.client("ssm", region_name=REGION)
 cognito_client = boto3.client("cognito-idp", region_name=REGION)
 AGENTCORE_ENDPOINT = f"https://bedrock-agentcore.{REGION}.amazonaws.com"
 
-# Workshop user credentials (created in Lab 4)
-WORKSHOP_USER = "workshopuser@example.com"
-WORKSHOP_PASS = "WorkshopPass1!"
+# Demo user credentials come from the environment, never from source code:
+#   $env:CS_DEMO_USERNAME = "<cognito user>"; $env:CS_DEMO_PASSWORD = "<password>"
+WORKSHOP_USER = os.environ.get("CS_DEMO_USERNAME", "")
+WORKSHOP_PASS = os.environ.get("CS_DEMO_PASSWORD", "")
 
 
 def get_runtime_arn():
@@ -49,6 +51,9 @@ def get_ssm_param(name):
 
 def get_access_token():
     """Authenticate against Cognito and return an access token."""
+    if not WORKSHOP_USER or not WORKSHOP_PASS:
+        print("❌ Set CS_DEMO_USERNAME and CS_DEMO_PASSWORD to sign in the demo user.")
+        return None
     try:
         client_id = get_ssm_param("/app/customersupport/agentcore/web_client_id")
         resp = cognito_client.initiate_auth(

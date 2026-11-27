@@ -65,14 +65,16 @@ def test_token_without_usable_sub_is_401(claims):
 # --- end to end through the runtime app ----------------------------------------------
 
 class FakeAgent:
-    def __init__(self):
-        self.prompts = []
+    def __init__(self, stop_reason="end_turn"):
+        self.prompts, self.limits, self.stop_reason = [], [], stop_reason
 
-    async def stream_async(self, prompt):
+    async def stream_async(self, prompt, limits=None):
         self.prompts.append(prompt)
+        self.limits.append(limits)
         yield {"data": "Hello "}
         yield {"other": "ignored"}
         yield {"data": "there"}
+        yield {"result": type("Result", (), {"stop_reason": self.stop_reason})()}
 
 
 @pytest.fixture
@@ -105,6 +107,15 @@ def test_valid_request_streams_agent_output(client):
     assert "Hello" in resp.text and "there" in resp.text
     assert client.calls == [(SESSION_ID, "user-1")]
     assert client.agent.prompts == ["hi"]
+    assert client.agent.limits == [{"turns": main.MAX_TURNS}], "every request must be capped"
+    assert main.TURN_LIMIT_MESSAGE.strip() not in resp.text
+
+
+def test_turn_limit_tells_the_customer(client):
+    client.agent.stop_reason = "limit_turns"
+    resp = post(client, {"prompt": "hi"}, make_token(sub="user-1"))
+    assert resp.status_code == 200
+    assert "wasn't able to finish" in resp.text
 
 
 def test_non_string_prompt_returns_400_and_agent_is_not_called(client):

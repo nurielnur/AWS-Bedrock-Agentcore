@@ -3,6 +3,7 @@
 import re
 
 from .common import ToolError, cents_to_dollars, require_str, table, to_plain, tool_handler
+from .faults import inject_faults
 
 ORDER_ID = re.compile(r"[A-Z0-9-]{1,32}")
 
@@ -26,6 +27,7 @@ def public_order(item: dict) -> dict:
     }
 
 
+@inject_faults  # outermost: injected timeouts/crashes bypass the error wrapper (see faults.py)
 @tool_handler
 def handler(event: dict, context) -> dict:
     order_id = require_str(event, "order_id", pattern=ORDER_ID, max_len=32, normalize=normalize_order_id)

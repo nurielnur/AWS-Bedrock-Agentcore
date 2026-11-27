@@ -4,8 +4,9 @@ from starlette.exceptions import HTTPException
 from strands import Agent, tool
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 from model.load import load_model
-from mcp_client.client import get_streamable_http_mcp_client, get_gateway_mcp_client
+from mcp_client.client import get_gateway_mcp_client
 from memory.session import get_memory_session_manager
+from reliability import MAX_TURNS, RepeatedToolCallGuard, ToolRetryPolicy
 import jwt
 
 app = BedrockAgentCoreApp()
@@ -113,16 +114,19 @@ _agents: "OrderedDict[tuple[str, str], tuple[str, Agent]]" = OrderedDict()
 def _build_agent(session_id: str, user_id: str, auth_header: str) -> Agent:
     session_manager = get_memory_session_manager(session_id, user_id)
 
-    # MCP clients: Exa AI (web search) + AgentCore Gateway (Lambda tools)
-    mcp_clients = [get_streamable_http_mcp_client(), get_gateway_mcp_client(auth_header)]
+    # Business tools come only from the AgentCore Gateway, where every call is
+    # authenticated and authorized by Cedar policy. No third-party MCP servers.
     tools = [get_return_policy, get_product_info]
-    tools.extend(client for client in mcp_clients if client)
+    gateway = get_gateway_mcp_client(auth_header)
+    if gateway:
+        tools.append(gateway)
 
     return Agent(
         model=load_model(),
         session_manager=session_manager,
         system_prompt=SYSTEM_PROMPT,
         tools=tools,
+        hooks=[ToolRetryPolicy(), RepeatedToolCallGuard()],
     )
 
 
@@ -206,10 +210,18 @@ def extract_user_id(auth_header: str | None) -> str:
     return user_id
 
 
+TURN_LIMIT_MESSAGE = ("\n\nI wasn't able to finish this request automatically. "
+                      "A support specialist will follow up with you.")
+
+
 async def _stream_response(agent: Agent, prompt: str):
-    async for event in agent.stream_async(prompt):
+    async for event in agent.stream_async(prompt, limits={"turns": MAX_TURNS}):
         if "data" in event and isinstance(event["data"], str):
             yield event["data"]
+        elif "result" in event and getattr(event["result"], "stop_reason", None) == "limit_turns":
+            # LLM loop guard: the request hit MAX_TURNS model turns.
+            log.warning(f"Turn limit reached (max_turns={MAX_TURNS}); stopping the agent loop")
+            yield TURN_LIMIT_MESSAGE
 
 
 @app.entrypoint

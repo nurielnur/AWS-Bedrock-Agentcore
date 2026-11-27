@@ -55,10 +55,10 @@ flowchart LR
 | Memory across sessions | USER_PREFERENCE strategy, per-user namespaces | ✅ [evidence](docs/evidence/memory_cross_session.md) |
 | Identity / IAM, no long-lived credentials | Cognito JWT on Runtime and Gateway; AgentCore Identity OAuth provider; IAM roles | ✅ |
 | 2–3 business tools | `get_order_status`, `get_customer_info`, `refund_customer` (+ `check_warranty`) | ✅ [evidence](docs/evidence/business_tools.md) |
-| Refund ≤ $1,000 → ALLOW, > $1,000 → DENY | Cedar `refund_limit_policy` + Lambda check | ✅ deployed; live evidence pending |
-| Prompt injection cannot bypass authorization | Enforcement at the Gateway, outside the model | ⏳ test pending (PLAN 5.4) |
+| Refund ≤ $1,000 → ALLOW, > $1,000 → DENY | Cedar `refund_limit_policy` + Lambda check | ✅ [evidence](docs/evidence/policy_enforcement.md) |
+| Prompt injection cannot bypass authorization | Enforcement at the Gateway, outside the model | ✅ [evidence](docs/evidence/policy_enforcement.md), [LLM → Gateway → DENY trace](docs/evidence/policy_denial_trace.md) |
 | Retry does not duplicate a refund | Idempotency key + conditional DynamoDB transaction | ✅ [evidence](docs/evidence/business_tools.md#retry-does-not-create-a-duplicate-refund) |
-| Retries with exponential backoff | AWS SDK `standard` retries in Lambdas | ⚠️ agent-side retry pending (PLAN 3.2) |
+| Retries with exponential backoff | Agent hook: 3 attempts, jittered backoff, transient errors only; SDK retries in Lambdas | ✅ unit-tested |
 | Least privilege | One IAM role per tool, exact actions and tables, enforced by tests | ✅ backend; runtime role review pending |
 | Observability, 5 failure scenarios | OTel + X-Ray + structured logs | ⏳ PLAN 6 |
 
