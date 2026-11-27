@@ -1,7 +1,11 @@
 """Fixtures: an in-memory DynamoDB (moto) seeded with backend/seed/data.json."""
 
+import contextlib
 import json
 import sys
+from unittest.mock import patch
+
+import botocore.client
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +20,20 @@ sys.path.insert(0, str(ROOT / "backend" / "lambdas"))
 from support_tools import common  # noqa: E402
 
 SEED = json.loads((ROOT / "backend" / "seed" / "data.json").read_text(), parse_float=Decimal)
+
+
+@contextlib.contextmanager
+def fail_aws_operation(operation: str, error: Exception):
+    """Make one AWS API operation (e.g. 'GetItem') raise `error`; all others run normally."""
+    real = botocore.client.BaseClient._make_api_call
+
+    def fake(self, operation_name, api_params):
+        if operation_name == operation:
+            raise error
+        return real(self, operation_name, api_params)
+
+    with patch.object(botocore.client.BaseClient, "_make_api_call", fake):
+        yield
 
 
 def lambda_context(tool: str = "Target___tool"):

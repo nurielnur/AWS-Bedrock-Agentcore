@@ -1,0 +1,16 @@
+[
+  {
+    "name": "get_customer_info",
+    "description": "Look up a customer profile by customer ID (format CUST-001). Returns the customer's name, email, membership tier, member-since date, preferred contact method and their order IDs. The customer ID is included in every order returned by get_order_status.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "customer_id": {
+          "type": "string",
+          "description": "The customer ID, e.g. 'CUST-001'."
+        }
+      },
+      "required": ["customer_id"]
+    }
+  }
+]

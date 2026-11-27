@@ -26,7 +26,6 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError
 
 from .common import (
@@ -43,7 +42,6 @@ from .orders import ORDER_ID, normalize_order_id
 
 IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 REFUNDABLE_STATUSES = {"DELIVERED", "DELAYED", "SHIPPED", "PROCESSING"}
-_serializer = TypeSerializer()
 
 
 def max_refund_dollars() -> int:
@@ -53,10 +51,6 @@ def max_refund_dollars() -> int:
 def request_fingerprint(order_id: str, amount: int, reason: str) -> str:
     canonical = json.dumps({"order_id": order_id, "amount": amount, "reason": reason}, sort_keys=True)
     return hashlib.sha256(canonical.encode()).hexdigest()
-
-
-def _ddb(value) -> dict:
-    return _serializer.serialize(value)
 
 
 def _public_refund(record: dict) -> dict:
@@ -71,6 +65,10 @@ def _public_refund(record: dict) -> dict:
         "created_at": record["created_at"],
         "idempotency_key": record["idempotency_key"],
     }
+
+
+def _get_refund(refunds_table, key: str) -> dict | None:
+    return refunds_table.get_item(Key={"idempotency_key": key}, ConsistentRead=True).get("Item")
 
 
 def _replay(existing: dict, fingerprint: str, key: str) -> dict:
@@ -96,7 +94,7 @@ def handler(event: dict, context) -> dict:
     refunds, orders = table("REFUNDS_TABLE"), table("ORDERS_TABLE")
 
     # Fast path: a retry of an operation that already succeeded.
-    existing = refunds.get_item(Key={"idempotency_key": key}, ConsistentRead=True).get("Item")
+    existing = _get_refund(refunds, key)
     if existing:
         return _replay(existing, fingerprint, key)
 
@@ -127,21 +125,23 @@ def handler(event: dict, context) -> dict:
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
+    # table.meta.client is the resource's client: it converts plain Python values to
+    # DynamoDB attribute values itself, so values are passed unserialized.
     try:
         refunds.meta.client.transact_write_items(TransactItems=[
             {"Put": {
                 "TableName": refunds.name,
-                "Item": {k: _ddb(v) for k, v in record.items()},
+                "Item": record,
                 "ConditionExpression": "attribute_not_exists(idempotency_key)",
             }},
             {"Update": {
                 "TableName": orders.name,
-                "Key": {"order_id": _ddb(order_id)},
+                "Key": {"order_id": order_id},
                 "UpdateExpression": "SET refunded_cents = :new",
                 "ConditionExpression": "refunded_cents = :expected",
                 "ExpressionAttributeValues": {
-                    ":new": _ddb(refunded_cents + amount_cents),
-                    ":expected": _ddb(refunded_cents),
+                    ":new": refunded_cents + amount_cents,
+                    ":expected": refunded_cents,
                 },
             }},
         ])
@@ -151,7 +151,7 @@ def handler(event: dict, context) -> dict:
         reasons = [r.get("Code") for r in e.response.get("CancellationReasons", [])]
         if reasons and reasons[0] == "ConditionalCheckFailed":
             # A concurrent request with the same key won the race: return its result.
-            winner = refunds.get_item(Key={"idempotency_key": key}, ConsistentRead=True).get("Item")
+            winner = _get_refund(refunds, key)
             if winner:
                 return _replay(winner, fingerprint, key)
         if len(reasons) > 1 and reasons[1] == "ConditionalCheckFailed":

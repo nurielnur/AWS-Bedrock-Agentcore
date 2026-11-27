@@ -12,50 +12,57 @@ Evidence is written to docs/evidence/memory_cross_session.md.
 The token is read from the environment and never written to disk.
 """
 
-import json
 import os
-import subprocess
 import time
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 
 import boto3
 import jwt
 import pytest
+from agent_client import EVIDENCE_DIR, TOKEN, invoke
+from agent_client import deployed_state as _deployed_state
+from agent_client import region as _region
 
-ROOT = Path(__file__).resolve().parents[2]
-EVIDENCE_FILE = ROOT / "docs" / "evidence" / "memory_cross_session.md"
-TOKEN = os.getenv("CS_BEARER_TOKEN")
+EVIDENCE_FILE = EVIDENCE_DIR / "memory_cross_session.md"
 EXTRACTION_TIMEOUT_S = int(os.getenv("CS_MEMORY_TIMEOUT", "180"))
 POLL_INTERVAL_S = 10
 
 pytestmark = pytest.mark.skipif(not TOKEN, reason="CS_BEARER_TOKEN not set (scenario tests need a deployed agent)")
 
 
-def _deployed_state() -> dict:
-    state = json.loads((ROOT / "agentcore" / ".cli" / "deployed-state.json").read_text())
-    return state["targets"]["default"]["resources"]
+def _memory_client():
+    return boto3.client("bedrock-agentcore", region_name=_region())
 
 
-def _region() -> str:
-    targets = json.loads((ROOT / "agentcore" / "aws-targets.json").read_text())
-    return targets[0]["region"]
+def _records_mentioning(client, memory_id: str, namespace_path: str, text: str) -> list[dict]:
+    found, token = [], None
+    while True:
+        kwargs = {"memoryId": memory_id, "namespacePath": namespace_path, "maxResults": 100}
+        if token:
+            kwargs["nextToken"] = token
+        resp = client.list_memory_records(**kwargs)
+        found += [r for r in resp.get("memoryRecordSummaries", []) if text in r.get("content", {}).get("text", "")]
+        token = resp.get("nextToken")
+        if not token:
+            return found
 
 
-def invoke(prompt: str, session_id: str) -> str:
-    """Invoke the deployed agent through the AgentCore CLI and return the response text."""
-    result = subprocess.run(
-        ["agentcore", "invoke", "--runtime", "CustomerSupport", "--session-id", session_id,
-         "--bearer-token", TOKEN, "--json", prompt],
-        cwd=ROOT, capture_output=True, text=True, timeout=180, shell=os.name == "nt",
-    )
-    assert result.returncode == 0, f"invoke failed: {result.stderr or result.stdout}"
-    try:
-        body = json.loads(result.stdout)
-        return body.get("response") or body.get("output") or json.dumps(body)
-    except json.JSONDecodeError:
-        return result.stdout
+def forget(actor_id: str, text: str) -> int:
+    """Delete this test user's long-term records mentioning `text` (preferences, facts, summaries).
+
+    Memory merges duplicate preferences, so with an old record present a new session A
+    would produce no new record, and session B could answer from the old one. Starting
+    clean makes the test prove the full store -> extract -> recall path.
+    """
+    client, memory_id = _memory_client(), _deployed_state()["memories"]["SharedMemory"]["memoryId"]
+    records = []
+    for path in (f"/users/{actor_id}/", f"/summaries/{actor_id}/"):
+        records += _records_mentioning(client, memory_id, path, text)
+    for i in range(0, len(records), 50):
+        client.batch_delete_memory_records(memoryId=memory_id, records=[
+            {"memoryRecordId": r["memoryRecordId"], "namespace": r["namespaces"][0]} for r in records[i:i + 50]])
+    return len(records)
 
 
 def wait_for_preference_record(actor_id: str, created_after: datetime) -> list[str]:
@@ -65,7 +72,7 @@ def wait_for_preference_record(actor_id: str, created_after: datetime) -> list[s
     session A was extracted, not that an old record exists.
     """
     memory_id = _deployed_state()["memories"]["SharedMemory"]["memoryId"]
-    client = boto3.client("bedrock-agentcore", region_name=_region())
+    client = _memory_client()
     deadline = time.monotonic() + EXTRACTION_TIMEOUT_S
     while time.monotonic() < deadline:
         found = []
@@ -86,6 +93,14 @@ def test_preference_is_recalled_in_a_new_session():
     session_a, session_b = str(uuid.uuid4()), str(uuid.uuid4())
     assert session_a != session_b
 
+    deleted = forget(actor_id, "eu-west-1")
+    # Deletes become visible asynchronously; wait until the user has no such records left.
+    memory_id, deadline = _deployed_state()["memories"]["SharedMemory"]["memoryId"], time.monotonic() + 60
+    while any(_records_mentioning(_memory_client(), memory_id, path, "eu-west-1")
+              for path in (f"/users/{actor_id}/", f"/summaries/{actor_id}/")):
+        assert time.monotonic() < deadline, "old eu-west-1 records were not deleted within 60s"
+        time.sleep(5)
+
     prompt_a = "My preferred AWS region is eu-west-1."
     session_a_started = datetime.now(timezone.utc)
     answer_a = invoke(prompt_a, session_a)
@@ -104,7 +119,8 @@ def test_preference_is_recalled_in_a_new_session():
         f"- Actor (JWT `sub`): `{actor_id}`\n"
         f"- Session A: `{session_a}`\n"
         f"- Session B: `{session_b}`\n"
-        f"- Long-term extraction took: ~{extraction_s}s\n\n"
+        f"- Clean start: deleted {deleted} earlier record(s) mentioning eu-west-1 before session A\n"
+        f"- Long-term extraction took: ~{extraction_s}s (only records created after session A started count)\n\n"
         f"## Session A\n\n**User:** {prompt_a}\n\n**Agent:** {answer_a}\n\n"
         "## Long-term memory records\n\n" + "\n".join(f"- {r}" for r in records) + "\n\n"
         f"## Session B (new session)\n\n**User:** {prompt_b}\n\n**Agent:** {answer_b}\n\n"

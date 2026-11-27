@@ -94,7 +94,7 @@
           "name": "WarrantyCheck",
           "targetType": "lambdaFunctionArn",
           "lambdaFunctionArn": {
-            "lambdaArn": "arn:aws:lambda:eu-north-1:682334556313:function:workshop-warranty-check",
+            "lambdaArn": "arn:aws:lambda:eu-north-1:682334556313:function:cs-check-warranty",
             "toolSchemaFile": "app/CustomerSupport/tool/warranty_schema.json"
           }
         },
@@ -104,6 +104,30 @@
           "lambdaFunctionArn": {
             "lambdaArn": "arn:aws:lambda:eu-north-1:682334556313:function:workshop-process-refund",
             "toolSchemaFile": "app/CustomerSupport/tool/refund_schema.json"
+          }
+        },
+        {
+          "name": "OrderStatus",
+          "targetType": "lambdaFunctionArn",
+          "lambdaFunctionArn": {
+            "lambdaArn": "arn:aws:lambda:eu-north-1:682334556313:function:cs-get-order-status",
+            "toolSchemaFile": "app/CustomerSupport/tool/order_status_schema.json"
+          }
+        },
+        {
+          "name": "CustomerInfo",
+          "targetType": "lambdaFunctionArn",
+          "lambdaFunctionArn": {
+            "lambdaArn": "arn:aws:lambda:eu-north-1:682334556313:function:cs-get-customer-info",
+            "toolSchemaFile": "app/CustomerSupport/tool/customer_info_schema.json"
+          }
+        },
+        {
+          "name": "RefundCustomer",
+          "targetType": "lambdaFunctionArn",
+          "lambdaFunctionArn": {
+            "lambdaArn": "arn:aws:lambda:eu-north-1:682334556313:function:cs-refund-customer",
+            "toolSchemaFile": "app/CustomerSupport/tool/refund_customer_schema.json"
           }
         }
       ],
@@ -125,16 +149,7 @@
       }
     }
   ],
-  "unassignedTargets": [
-    {
-      "name": "WarrantyCheck",
-      "targetType": "lambdaFunctionArn",
-      "lambdaFunctionArn": {
-        "lambdaArn": "arn:aws:lambda:eu-north-1:682334556313:function:workshop-warranty-check",
-        "toolSchemaFile": "app/CustomerSupport/tool/warranty_schema.json"
-      }
-    }
-  ],
+  "unassignedTargets": [],
   "policyEngines": [
     {
       "name": "CustomerSupportPolicyEngine",

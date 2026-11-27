@@ -50,9 +50,16 @@ Status legend: **Implemented** = in the current code/config. **Planned** = decid
 
 ## 4. Tool Exposure: AgentCore Gateway + MCP with Lambda Targets
 
-**Status:** Implemented (2 tools); Planned (order and customer tools, PLAN 2.1–2.2)
+**Status:** Implemented
 
-**Choice:** Business tools run as Lambda functions behind AgentCore Gateway and are called over MCP.
+**Choice:** Business tools run as Lambda functions behind AgentCore Gateway and are called over MCP:
+
+| Gateway target | Tool | Lambda | Data access |
+|---|---|---|---|
+| `OrderStatus` | `get_order_status` | `cs-get-order-status` | read orders |
+| `CustomerInfo` | `get_customer_info` | `cs-get-customer-info` | read customers |
+| `RefundCustomer` | `refund_customer` | `cs-refund-customer` | read/update orders, read/put refunds |
+| `WarrantyCheck` | `check_warranty` | `cs-check-warranty` | none (static catalog) |
 
 **Alternatives:** Local `@tool` functions inside the agent process; direct API calls from the agent.
 
@@ -63,6 +70,35 @@ Status legend: **Implemented** = in the current code/config. **Planned** = decid
 - `enableSemanticSearch: true` lets the agent discover tools as the tool list grows.
 
 Local tools (`get_return_policy`, `get_product_info`) remain in-process because they are read-only static lookups with no security impact.
+
+### 4a. Backend as a separate CDK stack (`backend/`)
+
+**Choice:** Lambda code (`backend/lambdas/support_tools/`), DynamoDB tables and IAM roles are defined in their own CDK app (`backend/cdk`, stack `CustomerSupportBackend`). The functions have **fixed names**, so `agentcore.json` references stable ARNs as `lambdaFunctionArn` targets, and the AgentCore stack grants the Gateway role `lambda:InvokeFunction` on exactly those ARNs.
+
+**Alternatives:**
+- *AgentCore-managed `lambda` targets*: less code, but the CLI does not offer this target type and DynamoDB tables still need a home.
+- *Keep the workshop Lambdas*: they were stubs outside the repo (the refund stub approved any amount and stored nothing).
+
+**Why:**
+- All business logic, infrastructure and permissions are in the repository, reviewable and reproducible.
+- Each tool gets its own function and its own IAM role, so permissions can be exactly what that tool needs (section 12).
+- The backend can be deployed and tested independently of the agent.
+
+### 4b. Tool response contract
+
+Every tool returns `{"status": "ok", ...}` or `{"status": "error", "error": {"code", "message", "retryable"}}` instead of raising:
+- The agent gets a clear, stable error code it can explain to the customer (`ORDER_NOT_FOUND`, `REFUND_EXCEEDS_ORDER_TOTAL`, ...).
+- `retryable` tells the caller whether retrying can help: throttling, connection failures and lost concurrency races are retryable; invalid input, not-found and limit errors are not.
+- Unexpected exceptions are logged with the request ID and returned as a generic `INTERNAL_ERROR`, so internal details never reach the model or the customer.
+- Input is validated in the Lambda (types, ranges, ID formats, lengths) even though the Gateway also validates against the schema, because the Lambda is the last line of defense.
+
+### 4c. Data model
+
+- **Orders** (`order_id`): status, items, delivery estimate, `delay_reason`, `total_cents`, `refunded_cents`.
+- **Customers** (`customer_id`): profile and order IDs.
+- **Refunds** (`idempotency_key`): the refund ledger, one record per refund operation (section 9).
+- Money is stored as **integer cents** to avoid floating-point errors; refund amounts are whole dollars because Cedar policies compare integers.
+- Demo data is seeded from `backend/seed/data.json` at deploy time. Order 123 is `DELAYED` (the required scenario); order 126 is large enough to test the $1,000 limit; order 127 is cancelled (not refundable).
 
 ## 5. Authentication: Cognito JWT (CUSTOM_JWT) on Runtime and Gateway
 
@@ -135,15 +171,26 @@ The agent decodes the JWT without verifying the signature only to read `sub`; si
 | SEMANTIC | `/users/{actorId}/facts` | Other facts learned about the customer |
 | SUMMARIZATION | `/summaries/{actorId}/{sessionId}` | One summary per session |
 
-Retrieval (`app/CustomerSupport/memory/session.py`) searches `/users/{actorId}/preferences` (top 5), `/users/{actorId}/facts` (top 3) and the prefix `/summaries/{actorId}/` (top 2, all of the user's sessions), and injects matches into the prompt inside `<user_context>`.
+Retrieval (`app/CustomerSupport/memory/session.py`) searches `/users/{actorId}/preferences` (top 5) and the prefix `/summaries/{actorId}/` (top 2, all of the user's sessions), keeps only results scoring ≥ 0.5, and injects them into the prompt inside `<user_context>`.
+
+**Thresholds were set from measured scores**, not guessed. Against this user's real records:
+
+| Namespace | Relevant record | Unrelated records |
+|---|---|---|
+| preferences | 0.59 | 0.35–0.39 |
+| summaries | 0.50–0.60 | 0.38–0.44 |
+| facts | 0.33 | 0.33–0.34 |
+
+SEMANTIC facts score about the same for every query, so no threshold can separate relevant from unrelated facts. With the original 0.3 threshold, unrelated facts were injected and the agent answered "My preferred region is eu-west-1" with details of an old Smart Watch inquiry. Facts are therefore **not auto-injected**; preferences and summaries carry the cross-session context. The SEMANTIC strategy is kept so facts stay available for explicit lookup and evaluation.
 
 **Alternatives:** Short-term memory only; SEMANTIC only; storing preferences in a custom database.
 
 **Why:**
 - **Keyed by user, not session.** Every long-term namespace uses `actorId` (the verified JWT `sub`), so what is learned in session A is visible in session B, and users can never read each other's memory.
 - **USER_PREFERENCE for preferences.** It is the strategy built for statements of preference, so the required region scenario does not depend on the general fact extractor happening to pick it up. SEMANTIC stays for other facts.
-- **Summaries read across sessions.** Retrieval uses `/summaries/{actorId}/` as a hierarchical prefix, so earlier sessions' summaries are recalled, not only the current one. Fewer results (2) and a higher relevance bar (0.4) keep summaries from crowding out precise preferences.
-- **Small `top_k` and a relevance threshold (0.3).** Retrieved context is added to every turn, so only a few relevant records are injected to limit tokens and avoid irrelevant facts misleading the model.
+- **Summaries read across sessions.** Retrieval uses `/summaries/{actorId}/` as a hierarchical prefix, so earlier sessions' summaries are recalled, not only the current one. At most 2 are injected so they don't crowd out precise preferences.
+- **Verified end to end.** `tests/scenarios/test_memory_cross_session.py` deletes the test user's old eu-west-1 records, states the preference in session A, waits for a *newly created* record, and checks that a new session B recalls it and that session A did not drift to unrelated topics.
+- **Small `top_k` and a 0.5 relevance threshold.** Retrieved context is added to every turn, so only a few clearly relevant records are injected, limiting tokens and keeping unrelated history from misleading the model.
 - **Managed extraction.** No custom storage or retrieval code. Extraction is asynchronous (typically within a minute or two), which is why the scenario test polls for the record before opening session B.
 - **30-day expiry** limits retention of customer conversation data.
 - **Recalled facts are treated as possibly wrong.** The system prompt tells the agent to ask rather than assert, reducing hallucinated product ownership.
@@ -154,11 +201,31 @@ Retrieval (`app/CustomerSupport/memory/session.py`) searches `/users/{actorId}/p
 
 ## 9. Reliability: Idempotency Keys + Exponential Backoff
 
-**Status:** Planned (PLAN 3.1–3.2)
+**Status:** Idempotency implemented (backend); agent-side retry Planned (PLAN 3.2)
 
-**Choice:** `refund_customer` accepts an `idempotency_key`; the backend stores the result in DynamoDB with a conditional write and returns the stored result on retry. Retryable failures use exponential backoff with jitter.
+**Choice:** `refund_customer` requires an `idempotency_key` (e.g. `operation-123`). The refund record and the order's `refunded_cents` are written in **one DynamoDB transaction**:
 
-**Why:** *(to be completed when implemented)*
+1. Put the refund record **if** no record exists for this key.
+2. Update the order **if** `refunded_cents` still equals the value read (optimistic lock).
+
+| Situation | Result |
+|---|---|
+| Retry, same key and same parameters | Stored refund returned with `idempotent_replay: true`; nothing new written |
+| Same key, different parameters | `IDEMPOTENCY_KEY_REUSED`, nothing written |
+| Two concurrent requests, same key | One transaction wins; the other returns the winner's refund |
+| Another refund changed the order meanwhile | `CONCURRENT_UPDATE`, `retryable: true` |
+| Refunds would exceed the order total | `REFUND_EXCEEDS_ORDER_TOTAL` |
+
+**Alternatives:** Check-then-write without a transaction; idempotency only in the agent; a TTL'd idempotency cache separate from the ledger.
+
+**Why:**
+- **Exactly-once effect under retries.** The condition on the refund record makes a duplicate physically impossible, not just unlikely, even when two retries race.
+- **The order total and the refund can never disagree.** Both writes succeed or neither does, so a crash between them cannot leave a refund without a matching order update (or the reverse).
+- **A request fingerprint** (SHA-256 of order, amount, reason) stops a reused key from silently returning the wrong refund.
+- **The ledger is the idempotency store.** Refund records are business records that must be kept anyway, so no separate cache or TTL is needed.
+- **AWS SDK retries** inside the Lambda use `standard` mode (3 attempts, exponential backoff) with 2 s connect / 3 s read timeouts, staying well inside the 10 s Lambda timeout.
+
+*(Agent-side retry with backoff for retryable tool errors: PLAN 3.2.)*
 
 ## 10. Observability: OpenTelemetry → CloudWatch + Online Evaluation
 
@@ -184,7 +251,27 @@ Retrieval (`app/CustomerSupport/memory/session.py`) searches `/users/{actorId}/p
 - Reproducible deployments from a single declarative file.
 - Resource changes are reviewable in git diffs.
 
-## 12. Region: eu-north-1
+## 12. Least Privilege for Tool Functions
+
+**Status:** Implemented (backend); agent runtime role Planned (PLAN 5.3)
+
+**Choice:** Each tool Lambda has its own IAM role with only:
+
+| Function | Permissions |
+|---|---|
+| `cs-get-order-status` | `dynamodb:GetItem` on the orders table |
+| `cs-get-customer-info` | `dynamodb:GetItem` on the customers table |
+| `cs-refund-customer` | `GetItem`/`UpdateItem` on orders, `GetItem`/`PutItem` on refunds |
+| `cs-check-warranty` | none |
+
+All of them get `logs:CreateLogStream`/`PutLogEvents` on **their own log group only** and X-Ray write access.
+
+**Why:**
+- No tool can delete, scan or read data it does not need; a compromised or misbehaving tool is contained.
+- The managed `AWSLambdaBasicExecutionRole` is deliberately not used: it allows writing to any log group in the account.
+- These permissions are checked automatically by `backend/cdk/test/backend-stack.test.ts`, so a broadened grant fails the build.
+
+## 13. Region: eu-north-1
 
 **Status:** Implemented
 

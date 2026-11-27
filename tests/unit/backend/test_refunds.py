@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from botocore.exceptions import ClientError
-from conftest import lambda_context
+from conftest import fail_aws_operation, lambda_context
 
 from support_tools import refunds
 
@@ -74,35 +74,22 @@ def test_concurrent_request_with_same_key_returns_winner(ddb):
     """Simulate losing the race: the fast-path read sees nothing, then the transaction
     finds the key already written by a concurrent request."""
     winner = refund()
-    real_get = ddb.Table("refunds").get_item
-    calls = {"n": 0}
+    real_get_refund = refunds._get_refund
+    lookups = []
 
-    def first_read_misses(*args, **kwargs):
-        calls["n"] += 1
-        return {} if calls["n"] == 1 else real_get(*args, **kwargs)
+    def first_lookup_misses(table, key):
+        lookups.append(key)
+        return None if len(lookups) == 1 else real_get_refund(table, key)
 
-    with patch("boto3.resources.factory.dynamodb.Table.get_item", autospec=True) as get_item:
-        def side_effect(self, *args, **kwargs):
-            if self.name == "refunds":
-                return first_read_misses(*args, **kwargs)
-            return ddb.Table(self.name).meta.client.get_item(TableName=self.name, **_low_level(kwargs)) and \
-                {"Item": ddb.Table(self.name).get_item(**kwargs).get("Item")}
-        get_item.side_effect = side_effect
+    with patch.object(refunds, "_get_refund", side_effect=first_lookup_misses):
         result = refund()
 
+    assert len(lookups) == 2, "the transaction must have run and been cancelled"
     assert result["status"] == "ok"
     assert result["idempotent_replay"] is True
     assert result["refund"]["refund_id"] == winner["refund"]["refund_id"]
     assert refund_count(ddb) == 1
     assert refunded_cents(ddb) == 5000
-
-
-def _low_level(kwargs):
-    from boto3.dynamodb.types import TypeSerializer
-    s = TypeSerializer()
-    out = dict(kwargs)
-    out["Key"] = {k: s.serialize(v) for k, v in kwargs["Key"].items()}
-    return out
 
 
 # --- limits (defense in depth behind the Cedar policy) ---------------------------------
@@ -161,7 +148,7 @@ def test_concurrent_order_update_is_retryable(ddb):
     error = ClientError({"Error": {"Code": "TransactionCanceledException", "Message": "x"},
                          "CancellationReasons": [{"Code": "None"}, {"Code": "ConditionalCheckFailed"}]},
                         "TransactWriteItems")
-    with patch.object(ddb.meta.client.__class__, "transact_write_items", side_effect=error):
+    with fail_aws_operation("TransactWriteItems", error):
         result = refund()
     assert result["error"]["code"] == "CONCURRENT_UPDATE"
     assert result["error"]["retryable"] is True

@@ -22,4 +22,4 @@ def handler(event: dict, context) -> dict:
     warranty = WARRANTIES.get(product_id)
     if not warranty:
         raise ToolError("PRODUCT_NOT_FOUND", f"No warranty found for product {product_id}.")
-    return {"status": "ok", "product_id": product_id, **warranty}
+    return {"status": "ok", "warranty": {"product_id": product_id, **warranty}}
