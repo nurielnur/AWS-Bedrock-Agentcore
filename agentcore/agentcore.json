@@ -99,14 +99,6 @@
           }
         },
         {
-          "name": "ProcessRefund",
-          "targetType": "lambdaFunctionArn",
-          "lambdaFunctionArn": {
-            "lambdaArn": "arn:aws:lambda:eu-north-1:682334556313:function:workshop-process-refund",
-            "toolSchemaFile": "app/CustomerSupport/tool/refund_schema.json"
-          }
-        },
-        {
           "name": "OrderStatus",
           "targetType": "lambdaFunctionArn",
           "lambdaFunctionArn": {
@@ -158,7 +150,7 @@
         {
           "name": "refund_limit_policy",
           "description": "Allow authenticated users to refund between 1 and 1000 dollars inclusive; everything else is denied by default",
-          "statement": "permit(principal, action == AgentCore::Action::\"ProcessRefund___process_refund\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { (principal is AgentCore::OAuthUser) && context.input.amount > 0 && context.input.amount <= 1000 };",
+          "statement": "permit(principal, action == AgentCore::Action::\"RefundCustomer___refund_customer\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { (principal is AgentCore::OAuthUser) && context.input.amount > 0 && context.input.amount <= 1000 };",
           "validationMode": "FAIL_ON_ANY_FINDINGS",
           "enforcementMode": "ACTIVE",
           "authorizationPhase": "INITIATE"
@@ -167,6 +159,22 @@
           "name": "warranty_check_policy",
           "description": "Allow all authenticated users to check warranties",
           "statement": "permit(principal, action == AgentCore::Action::\"WarrantyCheck___check_warranty\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { (principal is AgentCore::OAuthUser) };",
+          "validationMode": "IGNORE_ALL_FINDINGS",
+          "enforcementMode": "ACTIVE",
+          "authorizationPhase": "INITIATE"
+        },
+        {
+          "name": "order_status_policy",
+          "description": "Allow authenticated users to look up order status (read-only; 'overly permissive' finding accepted, see DESIGN_DECISIONS 7)",
+          "statement": "permit(principal, action == AgentCore::Action::\"OrderStatus___get_order_status\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { (principal is AgentCore::OAuthUser) };",
+          "validationMode": "IGNORE_ALL_FINDINGS",
+          "enforcementMode": "ACTIVE",
+          "authorizationPhase": "INITIATE"
+        },
+        {
+          "name": "customer_info_policy",
+          "description": "Allow authenticated users to look up customer profiles (read-only; 'overly permissive' finding accepted, see DESIGN_DECISIONS 7)",
+          "statement": "permit(principal, action == AgentCore::Action::\"CustomerInfo___get_customer_info\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { (principal is AgentCore::OAuthUser) };",
           "validationMode": "IGNORE_ALL_FINDINGS",
           "enforcementMode": "ACTIVE",
           "authorizationPhase": "INITIATE"

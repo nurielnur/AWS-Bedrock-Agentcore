@@ -139,16 +139,24 @@ The agent decodes the JWT without verifying the signature only to read `sub`; si
 
 **Choice:** `CustomerSupportPolicyEngine` attached to the Gateway in `ENFORCE` mode, with Cedar policies evaluated on every tool call:
 
-| Policy | Rule |
-|---|---|
-| `refund_limit_policy` | permit `process_refund` when principal is an `OAuthUser` and `0 < amount <= 1000` |
-| `warranty_check_policy` | permit `check_warranty` for any `OAuthUser` |
-| *(default)* | everything not permitted is denied, so `amount > 1000` → DENY |
+| Policy | Rule | Validation |
+|---|---|---|
+| `refund_limit_policy` | permit `refund_customer` when principal is an `OAuthUser` and `0 < amount <= 1000` | `FAIL_ON_ANY_FINDINGS` |
+| `order_status_policy` | permit `get_order_status` for any `OAuthUser` | `IGNORE_ALL_FINDINGS` |
+| `customer_info_policy` | permit `get_customer_info` for any `OAuthUser` | `IGNORE_ALL_FINDINGS` |
+| `warranty_check_policy` | permit `check_warranty` for any `OAuthUser` | `IGNORE_ALL_FINDINGS` |
+| *(default)* | everything not permitted is denied, so `amount > 1000` → DENY | |
 
 - **Inclusive limit.** The requirement is "≤ $1,000 → ALLOW", so the rule is `<= 1000`; exactly $1,000 is allowed.
 - **Positive amount.** `amount > 0` blocks zero and negative refunds, which a manipulated model could otherwise request.
 - **Authenticated principals only.** Refunds, like warranty checks, require a user identity from Cognito.
-- **Reason policy removed.** An earlier `forbid` rule denied any refund whose reason did not contain "defective". It blocked valid refunds under $1,000 (e.g. "wrong product") and made the $5,000 DENY ambiguous (denied for the reason, not the amount). Refund reasons will be validated by the refund backend instead (PLAN 2.4).
+- **Reason policy removed.** An earlier `forbid` rule denied any refund whose reason did not contain "defective". It blocked valid refunds under $1,000 (e.g. "wrong product") and made the $5,000 DENY ambiguous (denied for the reason, not the amount). The refund Lambda validates the reason instead (required, at most 500 characters).
+
+**Policy validation modes.** The refund policy, which controls money, uses the strictest mode: a deploy fails if the policy analyzer reports any finding. The three read-only lookup policies use `IGNORE_ALL_FINDINGS` because the analyzer correctly reports them as *overly permissive*: any authenticated user may call them for any ID. This was a deliberate trade-off:
+
+> **Known limitation: no per-customer data isolation.** Nothing links a Cognito user to a `customer_id`, so any authenticated user can look up any order or customer profile. Refunds are still bounded by the Cedar limit and the order total. **Planned fix (PLAN 5.7):** add a `customer_id` claim to Cognito users; permit `get_customer_info` only when `context.input.customer_id` matches the token's claim; have the order and refund Lambdas check that the order belongs to the caller. With those conditions the lookup policies can return to `FAIL_ON_ANY_FINDINGS`.
+>
+> Adding a meaningless condition only to pass the analyzer was rejected: it would hide the finding without fixing it.
 
 **Alternatives:** Limit checks in the system prompt; checks only inside the Lambda.
 
@@ -157,7 +165,7 @@ The agent decodes the JWT without verifying the signature only to read `sub`; si
 - Default-deny: tools without a `permit` policy are not callable.
 - Policies are declarative and auditable in `agentcore.json`.
 
-*(Planned, PLAN 2.4)* The refund Lambda will also validate the amount (defense in depth), so a policy misconfiguration alone does not allow an over-limit refund.
+**Defense in depth.** The refund Lambda also rejects amounts outside 1–1000 and above the order's refundable remainder, so a policy misconfiguration alone cannot cause an over-limit refund.
 
 ## 8. Memory: AgentCore Memory with USER_PREFERENCE + SEMANTIC + SUMMARIZATION
 
