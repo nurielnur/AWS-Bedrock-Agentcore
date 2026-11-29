@@ -150,3 +150,11 @@ def test_guard_resets_for_each_request():
     second = before_event("t2")
     guard._check(second)
     assert not second.cancel_tool
+
+
+def test_default_guard_blocks_the_second_identical_request():
+    guard = RepeatedToolCallGuard()
+    first, second = before_event("t1"), before_event("t2")
+    guard._check(first)
+    guard._check(second)
+    assert not first.cancel_tool and second.cancel_tool

@@ -58,9 +58,9 @@ flowchart LR
 | Refund ≤ $1,000 → ALLOW, > $1,000 → DENY | Cedar `refund_limit_policy` + Lambda check | ✅ [evidence](docs/evidence/policy_enforcement.md) |
 | Prompt injection cannot bypass authorization | Enforcement at the Gateway, outside the model | ✅ [evidence](docs/evidence/policy_enforcement.md), [LLM → Gateway → DENY trace](docs/evidence/policy_denial_trace.md) |
 | Retry does not duplicate a refund | Idempotency key + conditional DynamoDB transaction | ✅ [evidence](docs/evidence/business_tools.md#retry-does-not-create-a-duplicate-refund) |
-| Retries with exponential backoff | Agent hook: 3 attempts, jittered backoff, transient errors only; SDK retries in Lambdas | ✅ unit-tested |
+| Retries with exponential backoff | Agent hook: 3 attempts, jittered backoff, transient errors only; SDK retries in Lambdas | ✅ seen live in [timeout/500 traces](docs/evidence/failure_scenarios.md) |
 | Least privilege | One IAM role per tool, exact actions and tables, enforced by tests | ✅ backend; runtime role review pending |
-| Observability, 5 failure scenarios | OTel + X-Ray + structured logs | ⏳ PLAN 6 |
+| Observability, 5 failure scenarios | OTel traces + X-Ray + JSON logs + online eval; agent trace joined to Lambda logs by trace ID | ✅ [evidence](docs/evidence/failure_scenarios.md) |
 
 See [PLAN.md](PLAN.md) for the full list.
 

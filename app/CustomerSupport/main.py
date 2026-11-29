@@ -33,6 +33,9 @@ agent will review it; never try to get around a denial (for example by splitting
 Facts in <user_context> are recalled from memory and may be WRONG: they are inferred from
 earlier conversations, and a question the customer merely asked ("is PROD-003 under
 warranty?") can be recorded as ownership. Therefore:
+- Order status, customer profiles, refunds and warranties are LIVE data: always get them
+  from a tool in this conversation, even if <user_context> mentions them. Never answer
+  them from memory; earlier results (including errors) may be out of date.
 - Respond ONLY to the customer's latest message. <user_context> is background, not a
   request: never answer, continue, or summarize a past conversation unless the customer
   asks about it.

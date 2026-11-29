@@ -179,7 +179,7 @@ The agent decodes the JWT without verifying the signature only to read `sub`; si
 | SEMANTIC | `/users/{actorId}/facts` | Other facts learned about the customer |
 | SUMMARIZATION | `/summaries/{actorId}/{sessionId}` | One summary per session |
 
-Retrieval (`app/CustomerSupport/memory/session.py`) searches `/users/{actorId}/preferences` (top 5) and the prefix `/summaries/{actorId}/` (top 2, all of the user's sessions), keeps only results scoring ≥ 0.5, and injects them into the prompt inside `<user_context>`.
+Retrieval (`app/CustomerSupport/memory/session.py`) searches `/users/{actorId}/preferences` (top 5, every session of the user) and `/summaries/{actorId}/{sessionId}` (top 2, current session only), keeps only results scoring ≥ 0.5, and injects them into the prompt inside `<user_context>`.
 
 **Thresholds were set from measured scores**, not guessed. Against this user's real records:
 
@@ -189,14 +189,14 @@ Retrieval (`app/CustomerSupport/memory/session.py`) searches `/users/{actorId}/p
 | summaries | 0.50–0.60 | 0.38–0.44 |
 | facts | 0.33 | 0.33–0.34 |
 
-SEMANTIC facts score about the same for every query, so no threshold can separate relevant from unrelated facts. With the original 0.3 threshold, unrelated facts were injected and the agent answered "My preferred region is eu-west-1" with details of an old Smart Watch inquiry. Facts are therefore **not auto-injected**; preferences and summaries carry the cross-session context. The SEMANTIC strategy is kept so facts stay available for explicit lookup and evaluation.
+SEMANTIC facts score about the same for every query, so no threshold can separate relevant from unrelated facts. With the original 0.3 threshold, unrelated facts were injected and the agent answered "My preferred region is eu-west-1" with details of an old Smart Watch inquiry. Facts are therefore **not auto-injected**; preferences carry the cross-session context. The SEMANTIC strategy is kept so facts stay available for explicit lookup and evaluation.
 
 **Alternatives:** Short-term memory only; SEMANTIC only; storing preferences in a custom database.
 
 **Why:**
 - **Keyed by user, not session.** Every long-term namespace uses `actorId` (the verified JWT `sub`), so what is learned in session A is visible in session B, and users can never read each other's memory.
 - **USER_PREFERENCE for preferences.** It is the strategy built for statements of preference, so the required region scenario does not depend on the general fact extractor happening to pick it up. SEMANTIC stays for other facts.
-- **Summaries read across sessions.** Retrieval uses `/summaries/{actorId}/` as a hierarchical prefix, so earlier sessions' summaries are recalled, not only the current one. At most 2 are injected so they don't crowd out precise preferences.
+- **Summaries stay within their session (reversed decision).** An earlier version retrieved summaries from *all* of the user's sessions. The failure-scenario investigation showed the cost: summaries record past tool results ("order FAULT-500 returned an internal error"), scored 0.57–0.58 against a new question about the same order, and the model answered from that stale history **without calling the tool at all** (trace: no `execute_tool` span). For order, refund and customer data that is a correctness bug: the customer would get yesterday's status. Summaries are now retrieved only for the current session, and the system prompt states that order, customer, refund and warranty data must always come from a tool. Durable cross-session knowledge lives in preferences.
 - **Verified end to end.** `tests/scenarios/test_memory_cross_session.py` deletes the test user's old eu-west-1 records, states the preference in session A, waits for a *newly created* record, and checks that a new session B recalls it and that session A did not drift to unrelated topics.
 - **Small `top_k` and a 0.5 relevance threshold.** Retrieved context is added to every turn, so only a few clearly relevant records are injected, limiting tokens and keeping unrelated history from misleading the model.
 - **Managed extraction.** No custom storage or retrieval code. Extraction is asynchronous (typically within a minute or two), which is why the scenario test polls for the record before opening session B.
@@ -240,7 +240,7 @@ SEMANTIC facts score about the same for every query, so no threshold can separat
 | Mechanism | Behavior |
 |---|---|
 | `ToolRetryPolicy` (`AfterToolCallEvent.retry`) | Up to 3 attempts per tool call; backoff 0.5 s, 1 s, 2 s (cap 4 s) with equal jitter |
-| `RepeatedToolCallGuard` (`BeforeToolCallEvent.cancel_tool`) | The 3rd identical tool call (same tool, same input) in one request is cancelled with a message telling the model to stop |
+| `RepeatedToolCallGuard` (`BeforeToolCallEvent.cancel_tool`) | The 2nd identical tool call (same tool, same input) in one request is cancelled (retries share a tool-call ID and are not counted), with a message telling the model to stop |
 | `limits={"turns": 10}` | Hard cap on model turns per request; the customer is told a specialist will follow up |
 
 **What is retried:**
@@ -259,21 +259,37 @@ SEMANTIC facts score about the same for every query, so no threshold can separat
 - **The model is a poor retry controller.** It may retry permanently failing calls, give up on transient ones, or loop. Deterministic code makes the behavior testable and bounded.
 - **Retries are safe because tools are idempotent.** Lookups have no side effects; a retried refund reuses the same `idempotency_key`, so the backend returns the original refund (section 9).
 - **Jitter** spreads retries from concurrent sessions so they don't hit a recovering backend at the same moment.
-- **Bounded cost.** At most 3 attempts per call, 2 identical calls per request and 10 turns per request cap latency and token spend even when the model misbehaves (the "LLM loop" failure scenario).
+- **Bounded cost.** At most 3 attempts per call, 1 identical call per request and 10 turns per request cap latency and token spend even when the model misbehaves (the "LLM loop" failure scenario).
 - **Two layers of retry.** Lambdas retry AWS SDK calls internally (fast, inside the 10 s timeout); the agent retries the whole tool call only for failures the Lambda could not absorb.
 - Every retry, exhausted retry, blocked loop and turn-limit stop is logged as structured JSON for the observability investigation (section 10).
 
 ## 10. Observability: OpenTelemetry → CloudWatch + Online Evaluation
 
-**Status:** Implemented (failure investigation Planned, PLAN 6)
+**Status:** Implemented
 
-**Choice:** `aws-opentelemetry-distro` exports traces to CloudWatch / X-Ray; `QualityMonitor` online eval scores GoalSuccessRate, Correctness and ToolSelectionAccuracy on 100% of sessions.
+**Choice:** Three connected signals:
 
-**Alternatives:** Plain log statements only.
+| Signal | Source | Used for |
+|---|---|---|
+| Traces (OTel → CloudWatch Transaction Search / X-Ray) | `aws-opentelemetry-distro` in the agent; X-Ray active tracing on every Lambda | Which tool call failed, with what input/output, how long it took, and how often it was retried |
+| Structured JSON logs | Lambdas (`loggingFormat: JSON`, one line per tool call with tool, request ID, duration, outcome, error code); agent reliability hooks (retries, blocked loops, turn limit) | Why it failed: Lambda platform status (`timeout`/`error`), error type, stack trace |
+| Online evaluation | `QualityMonitor`: GoalSuccessRate, Correctness, ToolSelectionAccuracy on 100% of sessions | Quality failures that raise no error, e.g. wrong tool selection |
+
+**Alternatives:** Plain log statements only; a third-party APM.
 
 **Why:**
 - Traces connect the agent span to model calls, MCP tool calls and memory calls, so a failure can be located to a specific span.
+- **One trace ID end to end.** The X-Ray trace ID propagates from the agent through the Gateway into the Lambda (`Root=1-<8>-<24>` in the Lambda's platform logs equals the agent's trace ID). An agent span can therefore be joined to the exact Lambda invocations behind it, which is what turns "the tool failed" into a root cause.
 - ToolSelectionAccuracy directly surfaces the "wrong tool selection" failure scenario.
+
+**Findings from the failure investigation (PLAN 6, `docs/evidence/failure_scenarios.md`):**
+- **The Gateway masks backend failures.** A Lambda timeout and a Lambda crash both reach the agent as the same `"An internal error occurred. Please retry later."`. The agent trace alone cannot tell them apart. The distinguishing signals are the span duration (~10 s vs a few ms) and, decisively, the Lambda's own record for the same trace (`platform.runtimeDone status: timeout` vs `errorType: InjectedFault` with a stack trace).
+- **Retries are visible as repeated spans with the same tool-call ID.** Three `execute_tool` spans sharing `gen_ai.tool.call.id` mean one model request, retried twice by `ToolRetryPolicy`. Distinct IDs with identical input mean the model itself is repeating (a loop).
+- **Span IDs are not unique across sessions.** The same span ID (`f85c8a23a696aa99`) appeared in two different traces, likely because each session's fresh runtime starts its ID generator in the same state. Spans must always be referenced as trace ID + span ID.
+- **The online evaluation finds failures that raise no error, but needs confirming.** `Builtin.ToolSelectionAccuracy` flagged a real wrong tool selection and a real loop, and one false positive (a correct order-then-warranty path). Each flag was checked against the trace.
+- **The investigation found a bug in this project.** Summaries from earlier sessions made the model answer an order question from stale memory without calling the tool (no `execute_tool` span at all). See section 8.
+- **Validation failures are not span errors.** An `INVALID_PARAMETER` result travels in a successful (`OK`) span; it is found in the span's output event, not its status. Dashboards that count only ERROR spans would miss it.
+- **Fault injection** (`backend/lambdas/support_tools/faults.py`, reserved `FAULT-*` order IDs, enabled by `FAULT_INJECTION=enabled`) makes timeouts, crashes and loops reproducible on demand without affecting real orders.
 
 > Trade-off: 100% sampling is fine for a demo workload but should be lowered in production for cost.
 

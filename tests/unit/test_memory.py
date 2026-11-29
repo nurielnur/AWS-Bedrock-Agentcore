@@ -47,10 +47,21 @@ def main_module(monkeypatch):
 
 # --- memory/session.py -------------------------------------------------------
 
-def test_long_term_namespaces_are_keyed_by_user_not_session(session_module):
+def test_every_namespace_is_keyed_by_user(session_module):
     for namespace in session_module.RETRIEVAL_CONFIG:
         assert "{actorId}" in namespace
-        assert "{sessionId}" not in namespace, f"{namespace} would not be visible in a new session"
+
+
+def test_preferences_are_recalled_across_sessions(session_module):
+    prefs = [ns for ns in session_module.RETRIEVAL_CONFIG if "preferences" in ns]
+    assert prefs and all("{sessionId}" not in ns for ns in prefs)
+
+
+def test_summaries_are_limited_to_the_current_session(session_module):
+    """Past sessions' summaries describe stale tool results; injecting them made the agent
+    answer order questions from memory instead of calling the tool."""
+    summaries = [ns for ns in session_module.RETRIEVAL_CONFIG if ns.startswith("/summaries/")]
+    assert summaries == ["/summaries/{actorId}/{sessionId}"]
 
 
 def test_preferences_namespace_is_retrieved(session_module):

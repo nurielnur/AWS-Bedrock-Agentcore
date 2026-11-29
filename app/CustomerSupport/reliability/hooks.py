@@ -9,7 +9,7 @@ ToolRetryPolicy
 
 RepeatedToolCallGuard
     Stops an LLM loop: if the model requests the same tool with the same input more
-    than MAX_IDENTICAL_CALLS times in one request, further calls are cancelled with a
+    than MAX_IDENTICAL_CALLS time(s) in one request, further calls are cancelled with a
     message telling the model to stop repeating itself.
 
 MAX_TURNS
@@ -28,7 +28,10 @@ from strands.hooks import AfterToolCallEvent, BeforeInvocationEvent, BeforeToolC
 logger = logging.getLogger(__name__)
 
 MAX_TURNS = 10
-MAX_IDENTICAL_CALLS = 2
+# The model never needs the exact same call (same tool, same input) twice in one request:
+# transient failures are retried by ToolRetryPolicy under the same toolUseId, which this
+# guard does not count. So the 2nd identical request is already a loop.
+MAX_IDENTICAL_CALLS = 1
 
 # Never retry these: retrying cannot change the outcome.
 _PERMANENT_MARKERS = ("tool execution denied", "policy enforcement", "not allowed", "unauthorized",
