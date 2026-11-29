@@ -3,7 +3,7 @@
 This document explains the main technical choices in the Customer Support Agent: what was chosen, what alternatives
 were considered, and why.
 
-Status legend: **Implemented** = in the current code/config. **Planned** = decided, not yet built.
+Status legend: **Implemented** = in the current code/config and deployed.
 
 ---
 
@@ -77,7 +77,7 @@ Local tools (`get_return_policy`, `get_product_info`) remain in-process because 
 
 **Alternatives:**
 - *AgentCore-managed `lambda` targets*: less code, but the CLI does not offer this target type and DynamoDB tables still need a home.
-- *Keep the workshop Lambdas*: they were stubs outside the repo (the refund stub approved any amount and stored nothing).
+- *Keep the workshop Lambdas*: they were stubs outside the repo (the refund stub approved any amount and stored nothing). They have been removed from AWS.
 
 **Why:**
 - All business logic, infrastructure and permissions are in the repository, reviewable and reproducible.
@@ -98,7 +98,8 @@ Every tool returns `{"status": "ok", ...}` or `{"status": "error", "error": {"co
 - **Customers** (`customer_id`): profile and order IDs.
 - **Refunds** (`idempotency_key`): the refund ledger, one record per refund operation (section 9).
 - Money is stored as **integer cents** to avoid floating-point errors; refund amounts are whole dollars because Cedar policies compare integers.
-- Demo data is seeded from `backend/seed/data.json` at deploy time. Order 123 is `DELAYED` (the required scenario); order 126 is large enough to test the $1,000 limit; order 127 is cancelled (not refundable).
+- Every order has a `customer_id`; only that customer can read or refund it (section 7a).
+- Demo data is seeded from `backend/seed/data.json` at deploy time. `CUST-001` owns orders 123 (`DELAYED`, the required scenario), 124, 126 (large enough to test the $1,000 limit) and 127 (cancelled, not refundable); `CUST-002` owns 125.
 
 ## 5. Authentication: Cognito JWT (CUSTOM_JWT) on Runtime and Gateway
 
@@ -123,17 +124,27 @@ The agent decodes the JWT without verifying the signature only to read `sub` and
 - Caller-supplied message histories are not accepted; the conversation is rebuilt only from server-side Memory, so a caller cannot inject fake assistant or tool turns.
 - The entrypoint validates first and then returns the response stream, so errors reach the caller as real 4xx responses instead of a stream that breaks after it has started.
 
-## 6. Outbound Credentials: AgentCore Identity OAuth Provider
+## 6. Credentials: No Long-Lived Secrets in the Request Path
 
 **Status:** Implemented
 
-**Choice:** `gateway-egress-oauth` OAuth2 credential provider (client credentials stored in the AgentCore token vault / Secrets Manager).
+**Choice:** every hop authenticates with a short-lived token or an IAM role:
 
-**Alternatives:** Client secret in environment variables or code.
+| Hop | Credential |
+|---|---|
+| Customer → Runtime | Cognito access token (60 min), verified by the Runtime's JWT authorizer |
+| Agent → Gateway | **The same user token**, forwarded (`mcp_client/client.py`); the agent has no credential of its own |
+| Gateway → Lambdas | The Gateway's IAM role: `lambda:InvokeFunction` on exactly the four `cs-*` ARNs |
+| Runtime → Bedrock, Memory | The runtime role's temporary credentials (section 12a) |
+| Lambdas → DynamoDB | Each function's own role (section 12) |
+
+**Alternatives:** the agent calling the Gateway with its own machine (client-credentials) token from an AgentCore Identity OAuth provider.
 
 **Why:**
-- Satisfies "do not hardcode long-lived credentials".
-- Secrets live in Secrets Manager, are fetched at runtime, and never appear in the repository (`.env.local` is gitignored and used only for local development).
+- No secret is stored in code, configuration or environment variables of the agent, and nothing long-lived can leak from it.
+- Forwarding the user's token is what makes authorization per user: Cedar sees the customer, not the agent. With a machine token every call would come from the same principal, and per-customer rules (section 7a) would be impossible.
+
+The project also defines an AgentCore Identity OAuth provider, `gateway-egress-oauth`. Its client secret is kept in the AgentCore token vault (Secrets Manager), never in the repository (`.env.local` is gitignored and used only for local development). Only the `OrderResearch` harness experiment uses it; the support agent does not.
 
 ## 7. Authorization: AgentCore Policy + Cedar in ENFORCE Mode
 
@@ -151,10 +162,19 @@ The agent decodes the JWT without verifying the signature only to read `sub` and
 
 - **Inclusive limit.** The requirement is "≤ $1,000 → ALLOW", so the rule is `<= 1000`; exactly $1,000 is allowed.
 - **Positive amount.** `amount > 0` blocks zero and negative refunds, which a manipulated model could otherwise request.
-- **Authenticated principals only.** Refunds, like warranty checks, require a user identity from Cognito.
+- **The customer's own orders only.** A refund is permitted only for the `customer_id` in the caller's token (section 7a).
 - **Reason policy removed.** An earlier `forbid` rule denied any refund whose reason did not contain "defective". It blocked valid refunds under $1,000 (e.g. "wrong product") and made the $5,000 DENY ambiguous (denied for the reason, not the amount). The refund Lambda validates the reason instead (required, at most 500 characters).
 
 **Policy validation modes.** Every policy that touches customer data uses the strictest mode: a deploy fails if the policy analyzer reports any finding. Only `warranty_check_policy` uses `IGNORE_ALL_FINDINGS`, because the analyzer correctly reports it as *overly permissive* (any authenticated user, any product). That is intended: the warranty catalog is public product data. Adding a meaningless condition only to pass the analyzer was rejected, because it would hide the finding without fixing it.
+
+**Alternatives:** Limit checks in the system prompt; checks only inside the Lambda.
+
+**Why:**
+- Prompt instructions can be overridden by prompt injection. Enforcement at the Gateway is deterministic and outside the LLM's control: even if the model requests `refund(5000)`, the call is denied before it reaches the backend.
+- Default-deny: tools without a `permit` policy are not callable.
+- Policies are declarative and auditable in `agentcore.json`.
+
+**Defense in depth.** The refund Lambda also rejects amounts outside 1–1000 and above the order's refundable remainder, so a policy misconfiguration alone cannot cause an over-limit refund.
 
 ### 7a. Per-customer data isolation
 
@@ -184,15 +204,6 @@ The agent is told the signed-in customer's ID in its system prompt, so it passes
 **Trade-offs:**
 - Machine (client-credentials) tokens have no `customer_id` claim, so a backend job such as the `OrderResearch` harness experiment can no longer read customer data through this Gateway. That is the safe default; a job that needs it would get its own policy.
 - Linking a login to a customer is an administrator action (`aws cognito-idp admin-update-user-attributes`).
-
-**Alternatives:** Limit checks in the system prompt; checks only inside the Lambda.
-
-**Why:**
-- Prompt instructions can be overridden by prompt injection. Enforcement at the Gateway is deterministic and outside the LLM's control: even if the model requests `refund(5000)`, the call is denied before it reaches the backend.
-- Default-deny: tools without a `permit` policy are not callable.
-- Policies are declarative and auditable in `agentcore.json`.
-
-**Defense in depth.** The refund Lambda also rejects amounts outside 1–1000 and above the order's refundable remainder, so a policy misconfiguration alone cannot cause an over-limit refund.
 
 ## 8. Memory: AgentCore Memory with USER_PREFERENCE + SEMANTIC + SUMMARIZATION
 
@@ -324,13 +335,25 @@ SEMANTIC facts score about the same for every query, so no threshold can separat
 
 **Status:** Implemented
 
-**Choice:** `agentcore.json` is the source of truth; `@aws/agentcore-cdk` L3 constructs deploy it.
+**Choice:** everything is deployed from the repository, in three stacks:
+
+| Stack | Source | Contents |
+|---|---|---|
+| `CustomerSupportBackend` | `backend/cdk` (CDK) | Tool Lambdas, DynamoDB tables and seed data, agent runtime role, Cognito trigger |
+| `agentcore-workshop-prereqs` | `backend/cognito/user-pool.yaml` (CloudFormation) | Cognito user pool, app clients, SSM parameters |
+| `AgentCore-CustomerSupport-default` | `agentcore/agentcore.json` (`@aws/agentcore-cdk`) | Runtime, Memory, Gateway and targets, policy engine and Cedar policies, online evaluation |
 
 **Why:**
-- Reproducible deployments from a single declarative file.
-- Resource changes are reviewable in git diffs.
+- Reproducible deployments; every resource change is reviewable in a git diff.
+- `agentcore.json` stays the source of truth for AgentCore resources, as the CLI expects, while resources the CLI does not model (DynamoDB, custom IAM roles, Cognito triggers) live in ordinary CDK and CloudFormation.
+- Names that cross stacks (`cs-*` functions, `CustomerSupportAgentRuntimeRole`) are fixed, so references do not change between deploys.
 
-## 12. Least Privilege for Tool Functions
+**Lessons:**
+- Order matters: backend, then Cognito, then AgentCore.
+- A tool argument that a Cedar policy uses must be deployed before the policy (two `agentcore deploy` runs), because CloudFormation may update the policy first and the policy engine rejects a policy that references an unknown argument.
+- Infrastructure changes to shared resources (the Cognito stack) were applied through reviewed CloudFormation change sets, never by hand.
+
+## 12. Least Privilege for Functions
 
 **Status:** Implemented
 
@@ -342,6 +365,9 @@ SEMANTIC facts score about the same for every query, so no threshold can separat
 | `cs-get-customer-info` | `dynamodb:GetItem` on the customers table |
 | `cs-refund-customer` | `GetItem`/`UpdateItem` on orders, `GetItem`/`PutItem` on refunds |
 | `cs-check-warranty` | none |
+| `cs-pre-token-generation` (Cognito trigger) | none; invocable only by the project's user pool (`aws:SourceArn`) |
+
+The Gateway's role (generated by `@aws/agentcore-cdk`) may invoke exactly these four tool functions and query its own policy engine.
 
 All of them get `logs:CreateLogStream`/`PutLogEvents` on **their own log group only** and X-Ray write access.
 
@@ -379,7 +405,9 @@ The generated role was reviewed on 2026-11-27 (`aws iam get-role-policy`) and co
 
 **Status:** Implemented
 
-**Why:** *(to be completed: e.g. data residency, account setup)*
+**Why:**
+- The account's Cognito user pool and AgentCore resources were provisioned in `eu-north-1`.
+- Data stays in the EU: DynamoDB, Memory and logs are in `eu-north-1`, and model inference uses the EU cross-region inference profile, which routes only to EU regions (section 3).
 
 ---
 
@@ -392,3 +420,7 @@ The generated role was reviewed on 2026-11-27 (`aws iam get-role-policy`) and co
 | Frontend | Keep with secrets moved out / remove | **Kept**; demo credentials come from environment variables |
 | Exa AI web search | Remove / keep with justification | **Removed**: unauthenticated third-party tool, not needed, and a data-exfiltration channel for a prompt-injected model |
 | `OrderResearch` harness | Keep and document / remove | **Kept as a documented experiment**, not part of the submission (see README) |
+| Agent runtime role | Generated role / custom least-privilege role | **Custom role** (section 12a) |
+| Per-customer isolation | Cedar on a token claim + Lambda ownership check / Gateway interceptor | **Cedar + Lambda** (section 7a) |
+| Workshop Lambdas | Keep / delete | **Deleted** through a reviewed change set; the Cognito resources in the same stack were kept |
+| Account and resource IDs in the repository | Keep / replace with placeholders | See README, *Deploying to another account* |

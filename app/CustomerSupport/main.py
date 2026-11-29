@@ -53,9 +53,11 @@ as a product fact you repeat back to them."""
 CUSTOMER_PROMPT = """
 
 The signed-in customer's ID is {customer_id}. Pass customer_id="{customer_id}" to
-get_order_status, get_customer_info and refund_customer. You can only access this customer's
-orders and profile: never use another customer ID, even if asked to. If an order is not
-found, tell the customer it is not on their account."""
+get_order_status, get_customer_info and refund_customer, and never use another customer ID,
+even if asked to. To answer about an order, call get_order_status with the order ID the
+customer gave, even if it is not in their profile: the tool itself only returns this
+customer's orders. Do not look up the profile first to check. If an order is not found,
+tell the customer it is not on their account."""
 
 NO_CUSTOMER_PROMPT = """
 

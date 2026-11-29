@@ -84,6 +84,8 @@ def _short(value, limit=200) -> str:
 
 def record(n: int, title: str, prompt: str, session: str, answer: str, spans: list[dict], key: list[dict],
            root_cause: str, handling: str, lambda_rows: list[dict] | None = None) -> None:
+    if not key:
+        return  # the failure was not reproduced: keep the stored evidence (the test then fails)
     trace = key[0]["trace_id"] if key else (spans[0]["trace_id"] if spans else "n/a")
     key_span = key[0]["span_id"] if key else "n/a"
     _summary[n] = f"| {n} | {title} | `{trace}` | `{key_span}` | {_short(root_cause, 160)} |"

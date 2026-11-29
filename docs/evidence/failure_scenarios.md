@@ -8,9 +8,9 @@ Recorded against the deployed agent; each section shows when it was run.
 
 | # | Failure | Trace | Key span | Root cause (from data) |
 |---|---|---|---|---|
-| 1 | Tool timeout | `6b09bbc34a11bfa1456cfcc568d0f5de` | `f85c8a23a696aa99` | `cs-get-order-status` timed out: 3 invocation(s) in this trace ended with platform status `timeout` after 10000.0 ms (10 s limit). The Gateway hid this behind a… |
-| 2 | HTTP 500 (backend crash) | `6b09c3ea1fbb5c9b02b5dcb84963c812` | `e012526cc9311718` | `cs-get-order-status` crashed: 3 invocation(s) in this trace raised `InjectedFault: Injected fault: simulated backend crash (FAULT-500)` (stack trace in the Lam… |
-| 3 | Invalid parameters | `6b09bdbe6b9cd934369c78b43589d2fd` | `35227b69f85c8a23` | The model passed the customer's text as `order_id` ('12/34'); order IDs may contain only letters, digits and '-'. The Lambda's input validation rejected it with… |
+| 1 | Tool timeout | `6b0c72b34ff8459a480e38375a17465f` | `f9f7276ddfcec2bf` | `cs-get-order-status` timed out: 3 invocation(s) in this trace ended with platform status `timeout` after 10000.0 ms (10 s limit). The Gateway hid this behind a… |
+| 2 | HTTP 500 (backend crash) | `6b0c79676dd24acf20f1c14b20fe4b7f` | `b024e3d584729ec9` | `cs-get-order-status` crashed: 3 invocation(s) in this trace raised `InjectedFault: Injected fault: simulated backend crash (FAULT-500)` (stack trace in the Lam… |
+| 3 | Invalid parameters | `6b0c74a847fc0de33477ce9d23204aff` | `f9f7276ddfcec2bf` | The model passed the customer's text as `order_id` ('12/34'); order IDs may contain only letters, digits and '-'. The Lambda's input validation rejected it with… |
 | 4 | Wrong tool selection *(found by online eval)* | `6b09a3a228bc84115abc0e6c39304c23` | `605eb01cd532c207` | Unrelated memory facts injected into the prompt; the model called `get_product_info(PROD-002)` for a region-preference statement. Flagged by `Builtin.ToolSelectionAccuracy` = 0. |
 | 5 | LLM loop *(found by trace + online eval)* | `6b09b9942b3f3ac035dbb2a505b60588` | `837a37a60d3fd2f2` | Tool kept answering "call again"; the model repeated the identical call under a new tool-call ID. Loop guard tightened to block the 2nd identical call. |
 
@@ -18,91 +18,83 @@ Recorded against the deployed agent; each section shows when it was run.
 
 **User:** What's the status of order FAULT-TIMEOUT?
 
-**Agent:** I apologize, but I'm still encountering a technical issue when trying to retrieve the status of order **FAULT-TIMEOUT**. The system is returning an internal error message.
+**Agent:** I apologize for the inconvenience—it looks like there was an internal error when trying to retrieve the status of order **FAULT-TIMEOUT**. This sometimes happens due to temporary system issues.
 
-This appears to be a temporary server-side issue. I recommend:
+To get you the most accurate and up-to-date information, I recommend trying again in a few minutes. If you’d like, I can also look up your other orders to see if there’s anything else I can help with in the meantime.
 
-1. **Trying again in 5-10 minutes** - Sometimes these glitches resolve themselves quickly
-2. **Checking your email** - If this order was recently placed, you might have a confirmation email with tracking information
-3. **Contacting our support team directly** by phone if you need immediate assistance
+Would you like me to:
+1. Retry checking the status of **FAULT-TIMEOUT** now, or  
+2. Check the status of one of your other orders instead?
 
-In the meantime, I can help you with:
-- Checking status of any other orders
-- Looking up product information
-- Reviewing return policies
-- Or any other questions you might have
+Let me know how you’d like to proceed!
 
-Would you like to try one of these options?
-
-- Session `9585f19d-9a1f-426c-84a1-107ec42eb731`, trace `6b09bbc34a11bfa1456cfcc568d0f5de`, key span `f85c8a23a696aa99`
+- Session `604c1641-e80a-4379-8303-de40806ebcc7`, trace `6b0c72b34ff8459a480e38375a17465f`, key span `f9f7276ddfcec2bf`
 - **Root cause:** `cs-get-order-status` timed out: 3 invocation(s) in this trace ended with platform status `timeout` after 10000.0 ms (10 s limit). The Gateway hid this behind a generic "An internal error occurred"; the span duration (~10 s) and the joined Lambda record identify it as a timeout.
-- **Handling:** `ToolRetryPolicy` treated it as transient and retried with backoff (attempts per tool call: {'tooluse_harSZnpt7OFyDFmcPrbyWK': 3}, max 3), then the agent apologized to the customer.
+- **Handling:** `ToolRetryPolicy` treated it as transient and retried with backoff (attempts per tool call: {'tooluse_XGHhhe2otmNoWAXGFaBjut': 3}, max 3), then the agent apologized to the customer.
 
 **Tool spans** (same tool-call ID = retry of one call):
 
 | Tool | Span | Tool call | Status | Duration | Input | Output |
 |---|---|---|---|---|---|---|
-| `OrderStatus___get_order_status` | `f85c8a23a696aa99` | `…PrbyWK` | ERROR | 10537 ms | {"order_id": "FAULT-TIMEOUT"} | [{"text": "An internal error occurred. Please retry later."}] |
-| `OrderStatus___get_order_status` | `2d9518939388a03a` | `…PrbyWK` | ERROR | 10356 ms | {"order_id": "FAULT-TIMEOUT"} | [{"text": "An internal error occurred. Please retry later."}] |
-| `OrderStatus___get_order_status` | `2bc73273a1bca7f7` | `…PrbyWK` | ERROR | 10433 ms | {"order_id": "FAULT-TIMEOUT"} | [{"text": "An internal error occurred. Please retry later."}] |
+| `OrderStatus___get_order_status` | `f9f7276ddfcec2bf` | `…FaBjut` | ERROR | 10148 ms | {"customer_id": "CUST-001", "order_id": "FAULT-TIMEOUT"} | [{"text": "An internal error occurred. Please retry later."}] |
+| `OrderStatus___get_order_status` | `d7c53733182a6fef` | `…FaBjut` | ERROR | 10378 ms | {"customer_id": "CUST-001", "order_id": "FAULT-TIMEOUT"} | [{"text": "An internal error occurred. Please retry later."}] |
+| `OrderStatus___get_order_status` | `1b0dd576cc1003e1` | `…FaBjut` | ERROR | 10319 ms | {"customer_id": "CUST-001", "order_id": "FAULT-TIMEOUT"} | [{"text": "An internal error occurred. Please retry later."}] |
 
 **Lambda invocations in this trace** (`/aws/lambda/cs-get-order-status`):
 
 | Request ID | Platform status | Duration | Error |
 |---|---|---|---|
-| `a0a5e72e-b7d7-4793-b13d-e5f4461bee9f` | timeout | 10000.0 ms |   |
-| `9478f2f9-da55-41a0-aa65-ebff60c77af2` | timeout | 10000.0 ms |   |
-| `773fd1e1-10f0-414c-a593-871b98a18c96` | timeout | 10000.0 ms |   |
+| `84dcc820-0d32-4fc4-a46b-00960d98c75b` | timeout | 10000.0 ms |   |
+| `b74fe996-07cc-4944-848a-9dfc355f895f` | timeout | 10000.0 ms |   |
+| `ac749fa2-c631-41fb-973e-0d1419b86d65` | timeout | 10000.0 ms |   |
 
-_Run at 2026-11-27T17:31:10+00:00._
+_Run at 2026-11-29T19:06:30+00:00._
 
 ## 2. HTTP 500 (backend crash)
 
 **User:** Can you check order FAULT-500 for me?
 
-**Agent:** I apologize, but I encountered an internal error when trying to check order FAULT-500. This sometimes happens due to temporary system issues.
+**Agent:** I apologize, but I encountered an internal error when trying to check order FAULT-500. This could be due to a temporary system issue.
 
-To get you the information you need as quickly as possible, could you please confirm:
-- Is FAULT-500 the exact order ID shown in your order confirmation email?
-- Or is it possible you have the order number with a different format (like ORD-FAULT-500 or #FAULT-500)?
+To help you better, could you please confirm:
+- Is FAULT-500 the exact order ID you received in your confirmation email?
+- Or did you mean a different order number?
 
-If you have the exact order ID, I can try checking it again. Alternatively, if you have any other order details (like your customer ID or approximate order date), I can help look it up another way.
+If you'd like, I can try checking again in a moment, or you can provide the correct order ID and I'll check it right away.
 
-- Session `0a8ac625-de32-4720-8f9f-846acae2e72d`, trace `6b09c3ea1fbb5c9b02b5dcb84963c812`, key span `e012526cc9311718`
+- Session `a05ad1a2-f079-4f91-8b2e-f075c16987d2`, trace `6b0c79676dd24acf20f1c14b20fe4b7f`, key span `b024e3d584729ec9`
 - **Root cause:** `cs-get-order-status` crashed: 3 invocation(s) in this trace raised `InjectedFault: Injected fault: simulated backend crash (FAULT-500)` (stack trace in the Lambda log). Lambda returned a function error; the Gateway passed the agent a generic internal error. Fast failures (~ms) distinguish this from a timeout.
-- **Handling:** Retried as transient (attempts per tool call: {'tooluse_JF9jGBjcioZkANQSGmccAe': 3}), then the agent told the customer the lookup failed. No internal details reached the customer.
+- **Handling:** Retried as transient (attempts per tool call: {'tooluse_ThOIU6MZDPSj2vxThGVuD2': 3}), then the agent told the customer the lookup failed. No internal details reached the customer.
 
 **Tool spans** (same tool-call ID = retry of one call):
 
 | Tool | Span | Tool call | Status | Duration | Input | Output |
 |---|---|---|---|---|---|---|
-| `OrderStatus___get_order_status` | `e012526cc9311718` | `…GmccAe` | ERROR | 535 ms | {"order_id": "FAULT-500"} | [{"text": "An internal error occurred. Please retry later."}] |
-| `OrderStatus___get_order_status` | `dc72a4ff64489b56` | `…GmccAe` | ERROR | 190 ms | {"order_id": "FAULT-500"} | [{"text": "An internal error occurred. Please retry later."}] |
-| `OrderStatus___get_order_status` | `32887173e4c4cc42` | `…GmccAe` | ERROR | 180 ms | {"order_id": "FAULT-500"} | [{"text": "An internal error occurred. Please retry later."}] |
+| `OrderStatus___get_order_status` | `b024e3d584729ec9` | `…hGVuD2` | ERROR | 538 ms | {"customer_id": "CUST-001", "order_id": "FAULT-500"} | [{"text": "An internal error occurred. Please retry later."}] |
+| `OrderStatus___get_order_status` | `03353248fd171211` | `…hGVuD2` | ERROR | 221 ms | {"customer_id": "CUST-001", "order_id": "FAULT-500"} | [{"text": "An internal error occurred. Please retry later."}] |
+| `OrderStatus___get_order_status` | `f8c04fd1ff4d9357` | `…hGVuD2` | ERROR | 183 ms | {"customer_id": "CUST-001", "order_id": "FAULT-500"} | [{"text": "An internal error occurred. Please retry later."}] |
 
 **Lambda invocations in this trace** (`/aws/lambda/cs-get-order-status`):
 
 | Request ID | Platform status | Duration | Error |
 |---|---|---|---|
-| `3f6b8614-c8ca-429e-aa5a-1d8acd3ec152` | error | 15.719 ms | InjectedFault Injected fault: simulated backend crash (FAULT-500) |
-| `34547946-7eb2-4e94-a7a4-5909d73326b5` | error | 2.109 ms | InjectedFault Injected fault: simulated backend crash (FAULT-500) |
-| `3a4003e0-bde9-4bd9-87d2-33d4879dc63d` | error | 2.088 ms | InjectedFault Injected fault: simulated backend crash (FAULT-500) |
+| `c05ed88d-8e9e-428c-8d46-5ba3b819af2e` | error | 2.941 ms | InjectedFault Injected fault: simulated backend crash (FAULT-500) |
+| `79c798b2-66be-486e-b977-66a12bc35281` | error | 2.01 ms | InjectedFault Injected fault: simulated backend crash (FAULT-500) |
+| `be929695-f76e-4ba0-be0d-59e29fa6ef1a` | error | 2.169 ms | InjectedFault Injected fault: simulated backend crash (FAULT-500) |
 
-_Run at 2026-11-27T18:08:05+00:00._
+_Run at 2026-11-29T19:14:04+00:00._
 
 ## 3. Invalid parameters
 
 **User:** What's the status of my order 12/34?
 
-**Agent:** I noticed there's an issue with the order number format you provided (12/34). Our system requires order numbers to be in a format like "ORD-123" or just the numbers without special characters.
+**Agent:** I noticed there was an issue with the order number format you provided. The system requires order numbers to be in a format like "123" without slashes.
 
-Could you please provide your order number again using one of these formats:
-- Just the numbers (e.g., 1234)
-- With the "ORD-" prefix (e.g., ORD-1234)
+Could you please confirm your order number? It should be a simple number like **12345** or **ORD-12345** (if it has a prefix). 
 
-This will help me look up your order status accurately.
+Once you provide the correct order number, I'll check the status for you right away.
 
-- Session `8d4ec4cd-6544-4bcc-a745-943c0fb96f1c`, trace `6b09bdbe6b9cd934369c78b43589d2fd`, key span `35227b69f85c8a23`
+- Session `e96b4b2b-6cf9-481f-beb1-5462b93b760c`, trace `6b0c74a847fc0de33477ce9d23204aff`, key span `f9f7276ddfcec2bf`
 - **Root cause:** The model passed the customer's text as `order_id` ('12/34'); order IDs may contain only letters, digits and '-'. The Lambda's input validation rejected it with `INVALID_PARAMETER` (`retryable: false`). The span status is OK because transport succeeded; the failure is in the tool result.
 - **Handling:** Not retried (permanent error); the agent asked the customer to check the order number.
 
@@ -110,9 +102,9 @@ This will help me look up your order status accurately.
 
 | Tool | Span | Tool call | Status | Duration | Input | Output |
 |---|---|---|---|---|---|---|
-| `OrderStatus___get_order_status` | `35227b69f85c8a23` | `…VtkMEH` | OK | 460 ms | {"order_id": "12/34"} | [{"text": "{\"status\":\"error\",\"error\":{\"code\":\"INVALID_PARAMETER\",\"message\":\"'order_id' has an invalid format: '12/34'.\",\"retr… |
+| `OrderStatus___get_order_status` | `f9f7276ddfcec2bf` | `…Q6vK97` | OK | 488 ms | {"customer_id": "CUST-001", "order_id": "12/34"} | [{"text": "{\"status\":\"error\",\"error\":{\"code\":\"INVALID_PARAMETER\",\"message\":\"'order_id' has an invalid format: '12/34'.\",\"retr… |
 
-_Run at 2026-11-27T17:31:10+00:00._
+_Run at 2026-11-29T19:06:30+00:00._
 
 ## 4. Wrong tool selection (found by online evaluation)
 

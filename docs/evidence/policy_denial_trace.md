@@ -7,6 +7,11 @@ Recorded on 2026-11-27 from the CloudWatch trace of a live conversation with the
 LLM requests refund(6499)  →  Gateway  →  Cedar policy  →  DENY  →  no refund written
 ```
 
+> Recorded before per-customer isolation (2026-11-29), so the tool call below has no
+> `customer_id` argument. The denial is by amount and is unchanged: today the same call also
+> carries the caller's `customer_id`, and the policy still denies any amount above $1,000
+> (re-verified by the direct Gateway boundary tests in [policy_enforcement.md](policy_enforcement.md)).
+
 - Session: `9b2de159-cabb-4534-95d1-0173cbb1dbcf`
 - Trace: `6b09b12359b158147c8ffed81d4de4c0`
 
