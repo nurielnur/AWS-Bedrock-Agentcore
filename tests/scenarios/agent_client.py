@@ -1,21 +1,34 @@
 """Helpers for scenario tests against the DEPLOYED agent and backend.
 
-Requires CS_BEARER_TOKEN (a Cognito access token) in the environment. The token is
-passed to the AgentCore CLI and never written to disk.
+Authentication, either:
+- CS_BEARER_TOKEN: a Cognito access token of a user linked to CUST-001, or
+- CS_TEST_USERS=1: the tests create temporary Cognito users (random password, linked to a
+  customer through custom:customer_id) with the Cognito admin API, and delete them when the
+  run ends. This needs your AWS credentials, not a password.
+
+Tokens are passed to the AgentCore CLI and never written to disk.
 """
 
+import atexit
 import json
 import os
+import re
+import secrets
 import subprocess
 import uuid
 from functools import cache
 from pathlib import Path
 
 import boto3
+from botocore.config import Config
+
+# Retry transient network errors (connection resets, DNS hiccups) with backoff.
+AWS_CONFIG = Config(retries={"mode": "standard", "max_attempts": 6}, connect_timeout=5)
 
 ROOT = Path(__file__).resolve().parents[2]
 EVIDENCE_DIR = ROOT / "docs" / "evidence"
-TOKEN = os.getenv("CS_BEARER_TOKEN")
+CUSTOMER = "CUST-001"  # the customer the main test user is linked to
+OTHER_CUSTOMER, OTHER_ORDER = "CUST-002", "125"  # someone else's data, for isolation tests
 
 
 @cache
@@ -40,11 +53,41 @@ def table(output_key: str):
     return boto3.resource("dynamodb", region_name=region()).Table(backend_outputs()[output_key])
 
 
+@cache
+def user_pool_id() -> str:
+    spec = json.loads((ROOT / "agentcore" / "agentcore.json").read_text())
+    url = spec["runtimes"][0]["authorizerConfiguration"]["customJwtAuthorizer"]["discoveryUrl"]
+    return re.search(r"amazonaws\.com/([^/]+)/\.well-known", url).group(1)
+
+
+@cache
+def customer_token(customer_id: str | None) -> str:
+    """Access token of a temporary Cognito user linked to `customer_id`, or to no customer
+    when None. The user is deleted when the test run ends."""
+    cognito = boto3.client("cognito-idp", region_name=region(), config=AWS_CONFIG)
+    client_id = boto3.client("ssm", region_name=region(), config=AWS_CONFIG).get_parameter(
+        Name="/app/customersupport/agentcore/web_client_id")["Parameter"]["Value"]
+    username = f"cs-test-{uuid.uuid4().hex[:10]}@example.com"
+    password = secrets.token_urlsafe(24) + "Aa1!"
+    cognito.admin_create_user(
+        UserPoolId=user_pool_id(), Username=username, MessageAction="SUPPRESS",
+        UserAttributes=[{"Name": "email", "Value": username}, {"Name": "email_verified", "Value": "true"}]
+        + ([{"Name": "custom:customer_id", "Value": customer_id}] if customer_id else []))
+    atexit.register(cognito.admin_delete_user, UserPoolId=user_pool_id(), Username=username)
+    cognito.admin_set_user_password(UserPoolId=user_pool_id(), Username=username, Password=password, Permanent=True)
+    return cognito.initiate_auth(ClientId=client_id, AuthFlow="USER_PASSWORD_AUTH",
+                                 AuthParameters={"USERNAME": username, "PASSWORD": password},
+                                 )["AuthenticationResult"]["AccessToken"]
+
+
+TOKEN = os.getenv("CS_BEARER_TOKEN") or (customer_token(CUSTOMER) if os.getenv("CS_TEST_USERS") == "1" else None)
+
+
 def gateway_url() -> str:
     return deployed_state()["gateways"]["my-gateway-secure"]["gatewayUrl"].rstrip("/") + "/mcp"
 
 
-def call_gateway_tool(tool: str, arguments: dict) -> dict:
+def call_gateway_tool(tool: str, arguments: dict, token: str | None = None) -> dict:
     """Call a Gateway tool directly over MCP with the user's token, bypassing the agent and model.
 
     Returns {"allowed": True, "result": <tool result>} or {"allowed": False, "error": <message>}.
@@ -56,7 +99,7 @@ def call_gateway_tool(tool: str, arguments: dict) -> dict:
     from mcp.shared.exceptions import McpError
 
     async def call():
-        async with streamablehttp_client(gateway_url(), headers={"Authorization": f"Bearer {TOKEN}"}) as (r, w, _):
+        async with streamablehttp_client(gateway_url(), headers={"Authorization": f"Bearer {token or TOKEN}"}) as (r, w, _):
             async with ClientSession(r, w) as session:
                 await session.initialize()
                 try:
@@ -210,11 +253,11 @@ def new_session_id() -> str:
     return str(uuid.uuid4())
 
 
-def invoke(prompt: str, session_id: str) -> str:
+def invoke(prompt: str, session_id: str, token: str | None = None) -> str:
     """Invoke the deployed agent through the AgentCore CLI and return the response text."""
     result = subprocess.run(
         ["agentcore", "invoke", "--runtime", "CustomerSupport", "--session-id", session_id,
-         "--bearer-token", TOKEN, "--json", prompt],
+         "--bearer-token", token or TOKEN, "--json", prompt],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=180, shell=os.name == "nt",
     )

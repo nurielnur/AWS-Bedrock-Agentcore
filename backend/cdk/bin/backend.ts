@@ -14,9 +14,16 @@ function findUp(start: string, relative: string): string {
 const targetsFile = findUp(__dirname, path.join('agentcore', 'aws-targets.json'));
 const target = JSON.parse(fs.readFileSync(targetsFile, 'utf-8'))[0] as { account: string; region: string };
 
+// The user pool is the one the Runtime's JWT authorizer trusts (agentcore.json).
+const spec = JSON.parse(fs.readFileSync(path.join(path.dirname(targetsFile), 'agentcore.json'), 'utf-8'));
+const discoveryUrl: string = spec.runtimes[0].authorizerConfiguration.customJwtAuthorizer.discoveryUrl;
+const userPoolId = discoveryUrl.match(/amazonaws\.com\/([^/]+)\/\.well-known/)?.[1];
+if (!userPoolId) throw new Error(`Cannot read the user pool ID from ${discoveryUrl}`);
+
 const app = new cdk.App();
 new BackendStack(app, 'CustomerSupportBackend', {
   env: { account: target.account, region: target.region },
+  userPoolId,
   description: 'Customer Support agent business tools (Lambda + DynamoDB) behind AgentCore Gateway',
   tags: { 'agentcore:project-name': 'CustomerSupport', component: 'backend' },
 });

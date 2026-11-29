@@ -6,11 +6,14 @@ import pytest
 from botocore.exceptions import ClientError
 from conftest import fail_aws_operation, lambda_context
 
+OWNER = "CUST-001"  # owns orders 123, 124, 126 and 127 in the seed data
+
 from support_tools import refunds
 
 
 def refund(**overrides):
-    event = {"order_id": "123", "amount": 50, "reason": "Arrived damaged", "idempotency_key": "operation-123"}
+    event = {"order_id": "123", "amount": 50, "reason": "Arrived damaged", "idempotency_key": "operation-123",
+             "customer_id": OWNER}
     event.update(overrides)
     return refunds.handler(event, lambda_context("RefundCustomer___refund_customer"))
 
@@ -152,3 +155,33 @@ def test_concurrent_order_update_is_retryable(ddb):
         result = refund()
     assert result["error"]["code"] == "CONCURRENT_UPDATE"
     assert result["error"]["retryable"] is True
+
+
+# --- per-customer isolation ------------------------------------------------------------
+
+def test_cannot_refund_another_customers_order(ddb):
+    result = refund(order_id="125", customer_id=OWNER)  # 125 belongs to CUST-002
+    assert result["error"]["code"] == "ORDER_NOT_FOUND"
+    assert refunded_cents(ddb, "125") == 0
+    assert refund_count(ddb) == 0
+
+
+def test_refund_record_is_attributed_to_the_caller(ddb):
+    refund()
+    record = ddb.Table("refunds").get_item(Key={"idempotency_key": "operation-123"})["Item"]
+    assert record["customer_id"] == OWNER
+
+
+def test_another_customers_idempotency_key_reveals_nothing(ddb):
+    """CUST-002 refunds their order 125; CUST-001 replaying the same key and parameters must not
+    see that refund."""
+    theirs = refund(order_id="125", customer_id="CUST-002", idempotency_key="shared-key")
+    assert theirs["status"] == "ok"
+    replay = refund(order_id="125", customer_id=OWNER, idempotency_key="shared-key")
+    assert replay["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+    assert "refund" not in replay
+
+
+def test_refund_requires_a_customer_id(ddb):
+    event = {"order_id": "123", "amount": 5, "reason": "x", "idempotency_key": "k"}
+    assert refunds.handler(event, lambda_context())["error"]["code"] == "INVALID_PARAMETER"

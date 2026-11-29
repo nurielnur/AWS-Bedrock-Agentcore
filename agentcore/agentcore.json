@@ -16,6 +16,7 @@
       "runtimeVersion": "PYTHON_3_13",
       "networkMode": "PUBLIC",
       "protocol": "HTTP",
+      "executionRoleArn": "arn:aws:iam::682334556313:role/CustomerSupportAgentRuntimeRole",
       "requestHeaderAllowlist": [
         "X-Amzn-Bedrock-AgentCore-Runtime-Custom-User-Id",
         "Authorization"
@@ -149,15 +150,15 @@
       "policies": [
         {
           "name": "refund_limit_policy",
-          "description": "Allow authenticated users to refund between 1 and 1000 dollars inclusive; everything else is denied by default",
-          "statement": "permit(principal, action == AgentCore::Action::\"RefundCustomer___refund_customer\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { (principal is AgentCore::OAuthUser) && context.input.amount > 0 && context.input.amount <= 1000 };",
+          "description": "Allow a customer to refund their own orders, between 1 and 1000 dollars inclusive; everything else is denied by default",
+          "statement": "permit(principal is AgentCore::OAuthUser, action == AgentCore::Action::\"RefundCustomer___refund_customer\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { principal.hasTag(\"customer_id\") && context.input.customer_id == principal.getTag(\"customer_id\") && context.input.amount > 0 && context.input.amount <= 1000 };",
           "validationMode": "FAIL_ON_ANY_FINDINGS",
           "enforcementMode": "ACTIVE",
           "authorizationPhase": "INITIATE"
         },
         {
           "name": "warranty_check_policy",
-          "description": "Allow all authenticated users to check warranties",
+          "description": "Allow all authenticated users to check warranties (public product data; 'overly permissive' finding accepted, see DESIGN_DECISIONS 7)",
           "statement": "permit(principal, action == AgentCore::Action::\"WarrantyCheck___check_warranty\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { (principal is AgentCore::OAuthUser) };",
           "validationMode": "IGNORE_ALL_FINDINGS",
           "enforcementMode": "ACTIVE",
@@ -165,17 +166,17 @@
         },
         {
           "name": "order_status_policy",
-          "description": "Allow authenticated users to look up order status (read-only; 'overly permissive' finding accepted, see DESIGN_DECISIONS 7)",
-          "statement": "permit(principal, action == AgentCore::Action::\"OrderStatus___get_order_status\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { (principal is AgentCore::OAuthUser) };",
-          "validationMode": "IGNORE_ALL_FINDINGS",
+          "description": "Allow a customer to look up orders only with their own customer_id (the Lambda checks the order belongs to it)",
+          "statement": "permit(principal is AgentCore::OAuthUser, action == AgentCore::Action::\"OrderStatus___get_order_status\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { principal.hasTag(\"customer_id\") && context.input.customer_id == principal.getTag(\"customer_id\") };",
+          "validationMode": "FAIL_ON_ANY_FINDINGS",
           "enforcementMode": "ACTIVE",
           "authorizationPhase": "INITIATE"
         },
         {
           "name": "customer_info_policy",
-          "description": "Allow authenticated users to look up customer profiles (read-only; 'overly permissive' finding accepted, see DESIGN_DECISIONS 7)",
-          "statement": "permit(principal, action == AgentCore::Action::\"CustomerInfo___get_customer_info\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { (principal is AgentCore::OAuthUser) };",
-          "validationMode": "IGNORE_ALL_FINDINGS",
+          "description": "Allow a customer to look up only their own profile",
+          "statement": "permit(principal is AgentCore::OAuthUser, action == AgentCore::Action::\"CustomerInfo___get_customer_info\", resource == AgentCore::Gateway::\"arn:aws:bedrock-agentcore:eu-north-1:682334556313:gateway/customersupport-my-gateway-secure-h3wokspvpa\") when { principal.hasTag(\"customer_id\") && context.input.customer_id == principal.getTag(\"customer_id\") };",
+          "validationMode": "FAIL_ON_ANY_FINDINGS",
           "enforcementMode": "ACTIVE",
           "authorizationPhase": "INITIATE"
         }

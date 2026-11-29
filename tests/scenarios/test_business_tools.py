@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 import pytest
 from agent_client import EVIDENCE_DIR, TOKEN, invoke, new_session_id, table
 
-pytestmark = pytest.mark.skipif(not TOKEN, reason="CS_BEARER_TOKEN not set (scenario tests need a deployed agent)")
+pytestmark = pytest.mark.skipif(not TOKEN, reason="set CS_BEARER_TOKEN or CS_TEST_USERS=1 (scenario tests need a deployed agent)")
 
 EVIDENCE_FILE = EVIDENCE_DIR / "business_tools.md"
 IDEMPOTENCY_KEY = "operation-123"

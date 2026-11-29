@@ -140,3 +140,28 @@ def test_cache_is_bounded(main_module, monkeypatch):
     main_module.get_or_create_agent("s3", "u", "Bearer t")
     assert len(main_module._agents) == 2
     assert first.cleaned
+
+
+# --- main.py customer identity --------------------------------------------------------
+
+def _token(claims: dict) -> str:
+    import jwt
+    return "Bearer " + jwt.encode(claims, "k" * 32, algorithm="HS256")
+
+
+def test_customer_id_is_read_from_the_token(main_module):
+    assert main_module.extract_customer_id(_token({"sub": "u", "customer_id": "CUST-001"})) == "CUST-001"
+
+
+@pytest.mark.parametrize("header", [None, "", "Bearer not-a-jwt", "Bearer"])
+def test_missing_or_malformed_token_has_no_customer(main_module, header):
+    assert main_module.extract_customer_id(header) is None
+
+
+def test_invalid_customer_claim_is_ignored(main_module):
+    assert main_module.extract_customer_id(_token({"sub": "u", "customer_id": "CUST-002 or anyone"})) is None
+
+
+def test_system_prompt_names_the_signed_in_customer(main_module):
+    assert 'customer_id="CUST-001"' in main_module.system_prompt("CUST-001")
+    assert "not linked to a customer account" in main_module.system_prompt(None)

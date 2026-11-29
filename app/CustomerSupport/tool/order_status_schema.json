@@ -1,16 +1,23 @@
 [
   {
     "name": "get_order_status",
-    "description": "Look up an order by its order ID. Returns the order status (PROCESSING, SHIPPED, DELAYED, DELIVERED, CANCELLED), items, total, amount already refunded, carrier and tracking number, estimated delivery date, and the reason for any delay. Use this for questions like 'where is my order' or 'why is my order 123 delayed'.",
+    "description": "Look up one of the signed-in customer's orders by its order ID. An order of another customer is reported as not found. Returns the order status (PROCESSING, SHIPPED, DELAYED, DELIVERED, CANCELLED), items, total, amount already refunded, carrier and tracking number, estimated delivery date, and the reason for any delay. Use this for questions like 'where is my order' or 'why is my order 123 delayed'.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "order_id": {
           "type": "string",
           "description": "The order ID, e.g. '123'. A prefix like 'ORD-' or '#' is accepted and ignored."
+        },
+        "customer_id": {
+          "type": "string",
+          "description": "The signed-in customer's ID, given in your instructions (e.g. 'CUST-001'). Requests for any other customer are denied."
         }
       },
-      "required": ["order_id"]
+      "required": [
+        "order_id",
+        "customer_id"
+      ]
     }
   }
 ]

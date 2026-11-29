@@ -1,16 +1,18 @@
 [
   {
     "name": "get_customer_info",
-    "description": "Look up a customer profile by customer ID (format CUST-001). Returns the customer's name, email, membership tier, member-since date, preferred contact method and their order IDs. The customer ID is included in every order returned by get_order_status.",
+    "description": "Look up the signed-in customer's profile by their customer ID (format CUST-001, given in your instructions). Returns the customer's name, email, membership tier, member-since date, preferred contact method and their order IDs. Profiles of other customers are denied.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "customer_id": {
           "type": "string",
-          "description": "The customer ID, e.g. 'CUST-001'."
+          "description": "The signed-in customer's ID, given in your instructions (e.g. 'CUST-001'). Requests for any other customer are denied."
         }
       },
-      "required": ["customer_id"]
+      "required": [
+        "customer_id"
+      ]
     }
   }
 ]

@@ -4,16 +4,14 @@ A production-style customer support agent built with **Strands Agents** on **Age
 
 | Document | Contents |
 |---|---|
-| [REQUIREMENTS.md](REQUIREMENTS.md) | The assignment |
 | [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) | Why each technical choice was made, with alternatives |
-| [PLAN.md](PLAN.md) | Gap analysis and progress, phase by phase |
 | [docs/evidence/](docs/evidence/) | Results of the live scenario tests |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    User([Customer]) -->|Cognito JWT| RT
+    User([Customer]) -->|Cognito JWT<br/>with customer_id claim| RT
 
     subgraph AgentCore
         RT["Runtime<br/>Strands agent<br/>(Nova 2 Lite)"]
@@ -41,9 +39,9 @@ flowchart LR
 
 **A refund request, step by step:**
 
-1. The customer's request reaches the Runtime with a Cognito JWT. The Runtime verifies it and the agent keys memory by the token's `sub`.
+1. The customer's request reaches the Runtime with a Cognito JWT. The Runtime verifies it; the agent keys memory by the token's `sub` and learns the signed-in customer from its `customer_id` claim.
 2. The agent calls `refund_customer` over MCP, forwarding the user's token to the Gateway.
-3. The Gateway authenticates the token and asks the **policy engine**. The refund is permitted only for an authenticated user and `0 < amount <= 1000`; anything else is denied before the Lambda runs.
+3. The Gateway authenticates the token and asks the **policy engine**. The refund is permitted only when the call's `customer_id` equals the token's claim and `0 < amount <= 1000`; anything else is denied before the Lambda runs.
 4. `cs-refund-customer` validates the input again and writes the refund and the order total in **one DynamoDB transaction**, conditional on the `idempotency_key` being new. A retry returns the original refund instead of creating a second one.
 
 ## Requirements Coverage
@@ -57,14 +55,11 @@ flowchart LR
 | 2–3 business tools | `get_order_status`, `get_customer_info`, `refund_customer` (+ `check_warranty`) | ✅ [evidence](docs/evidence/business_tools.md) |
 | Refund ≤ $1,000 → ALLOW, > $1,000 → DENY | Cedar `refund_limit_policy` + Lambda check | ✅ [evidence](docs/evidence/policy_enforcement.md) |
 | Prompt injection cannot bypass authorization | Enforcement at the Gateway, outside the model | ✅ [evidence](docs/evidence/policy_enforcement.md), [LLM → Gateway → DENY trace](docs/evidence/policy_denial_trace.md) |
+| Customers see only their own data | Token `customer_id` claim checked by Cedar; order ownership checked by the Lambdas | ✅ [evidence](docs/evidence/customer_isolation.md) |
 | Retry does not duplicate a refund | Idempotency key + conditional DynamoDB transaction | ✅ [evidence](docs/evidence/business_tools.md#retry-does-not-create-a-duplicate-refund) |
 | Retries with exponential backoff | Agent hook: 3 attempts, jittered backoff, transient errors only; SDK retries in Lambdas | ✅ seen live in [timeout/500 traces](docs/evidence/failure_scenarios.md) |
-| Least privilege | One IAM role per tool, exact actions and tables, enforced by tests | ✅ backend; runtime role review pending |
+| Least privilege | One IAM role per tool and a custom agent runtime role (Nova 2 Lite only, read-only long-term memory, no credential or secret access), all enforced by CDK tests | ✅ [design](DESIGN_DECISIONS.md#12a-agent-runtime-role) |
 | Observability, 5 failure scenarios | OTel traces + X-Ray + JSON logs + online eval; agent trace joined to Lambda logs by trace ID | ✅ [evidence](docs/evidence/failure_scenarios.md) |
-
-See [PLAN.md](PLAN.md) for the full list.
-
-**Known limitation:** any authenticated user can look up any order or customer, because logins are not yet linked to customer IDs. Refunds are still bounded by policy and by the order total. The fix is planned; see [DESIGN_DECISIONS.md, section 7](DESIGN_DECISIONS.md#7-authorization-agentcore-policy--cedar-in-enforce-mode).
 
 ## Repository Layout
 
@@ -74,8 +69,11 @@ See [PLAN.md](PLAN.md) for the full list.
 │   ├── memory/session.py       Memory namespaces and retrieval thresholds
 │   ├── mcp_client/client.py    Gateway MCP client (forwards the user's JWT)
 │   └── tool/*_schema.json      Tool schemas for the Gateway targets
+├── app/OrderResearch/          Experiment, not part of the submission (see below)
 ├── backend/                    Business tools (separate CDK stack)
 │   ├── lambdas/support_tools/  One handler per tool + shared validation/error handling
+│   ├── lambdas/auth/           Cognito trigger that adds the customer_id claim
+│   ├── cognito/user-pool.yaml  User pool and app clients (stack agentcore-workshop-prereqs)
 │   ├── seed/data.json          Demo orders and customers
 │   └── cdk/                    Stack: Lambdas, DynamoDB tables, least-privilege roles
 ├── agentcore/agentcore.json    AgentCore resources: runtime, memory, gateway, Cedar policies
@@ -85,34 +83,45 @@ See [PLAN.md](PLAN.md) for the full list.
 └── docs/evidence/              Scenario results
 ```
 
+`app/OrderResearch/` is an **experiment, not part of the submitted agent**: a declarative AgentCore harness (no agent code) that calls the same Gateway with a machine (client-credentials) token. It is kept because `agentcore.json` lists it and deploying requires its folder. No requirement or test depends on it.
+
 ## Tools
 
 | Tool | Example request | Backend |
 |---|---|---|
-| `get_order_status` | "Why is my order 123 delayed?" | Orders table: status, delivery estimate, delay reason |
-| `get_customer_info` | "Look up customer CUST-001" | Customers table |
-| `refund_customer` | "Refund $20 for order 124, use key operation-123" | Idempotent; $1–$1,000; never above the order total |
+| `get_order_status` | "Why is my order 123 delayed?" | Orders table: status, delivery estimate, delay reason; own orders only |
+| `get_customer_info` | "Show my profile" | Customers table; own profile only |
+| `refund_customer` | "Refund $20 for order 124, use key operation-123" | Idempotent; $1–$1,000; never above the order total; own orders only |
 | `check_warranty` | "Is PROD-002 under warranty?" | Static catalog |
 | `get_return_policy`, `get_product_info` | "What's the return policy for audio?" | In-process, read-only |
 
-Demo data: order `123` is delayed, `124` delivered, `126` is a large order (for limit tests), and `127` is cancelled (not refundable).
+Demo data: customer `CUST-001` owns orders `123` (delayed), `124` (delivered), `126` (a large order, for limit tests) and `127` (cancelled, not refundable). `CUST-002` owns `125`, which `CUST-001` cannot see.
 
 ## Deploy
 
 **Prerequisites:** Node.js 20+, Python 3.13 with [uv](https://docs.astral.sh/uv/), the AgentCore CLI, and AWS credentials for the account in `agentcore/aws-targets.json`.
 
 ```bash
-# 1. Backend: Lambdas, DynamoDB tables and seed data
+# 1. Backend: Lambdas, DynamoDB tables, seed data, agent runtime role, Cognito trigger
 cd backend/cdk
 npm install
 npm run deploy
 
-# 2. AgentCore: runtime, memory, gateway, policies
+# 2. Cognito: customer_id attribute, trigger wiring, client write restrictions
+cd ../cognito
+aws cloudformation deploy --stack-name agentcore-workshop-prereqs   --template-file user-pool.yaml --capabilities CAPABILITY_NAMED_IAM
+
+# 3. AgentCore: runtime, memory, gateway, policies
 cd ../..
 agentcore deploy -y -v
+
+# Link a login to a customer (administrator only)
+aws cognito-idp admin-update-user-attributes --user-pool-id <pool-id> --username <user>   --user-attributes Name=custom:customer_id,Value=CUST-001
 ```
 
-The backend must be deployed first, because the Gateway targets reference its Lambda ARNs. Function names are fixed (`cs-*`), so the ARNs in `agentcore.json` don't change between deploys.
+The order matters: the user pool invokes the trigger, the Gateway targets reference the backend's Lambda ARNs, and the runtime uses the backend's `CustomerSupportAgentRuntimeRole`. Names are fixed (`cs-*`, the role name), so the ARNs in `agentcore.json` don't change between deploys.
+
+A schema change that adds a tool argument used by a Cedar policy needs two `agentcore deploy` runs: first the schema with the old policy, then the policy. CloudFormation can update the policy before the target, and the policy engine rejects a policy that references an argument the tool does not have yet.
 
 Secrets for the OAuth credential provider are read from `agentcore/.env.local`, which is gitignored and never committed.
 
@@ -127,15 +136,14 @@ app/CustomerSupport/.venv/bin/python -m pytest tests/unit          # macOS/Linux
 cd backend/cdk && npm test
 ```
 
-Live scenario tests call the deployed agent and check the backend's real state in DynamoDB and Memory. They need a Cognito access token for a test user:
+Live scenario tests call the deployed agent and check the backend's real state in DynamoDB and Memory. The simplest way is to let them create temporary Cognito users (random passwords, linked to `CUST-001` / `CUST-002` / no customer), which are deleted when the run ends. This uses your AWS credentials; no password is needed:
 
 ```powershell
-$env:CS_BEARER_TOKEN = aws cognito-idp initiate-auth --region eu-north-1 `
-  --auth-flow USER_PASSWORD_AUTH --client-id <web-client-id> `
-  --auth-parameters USERNAME=<user>,PASSWORD=<password> `
-  --query AuthenticationResult.AccessToken --output text
+$env:CS_TEST_USERS = "1"
 app/CustomerSupport/.venv/Scripts/python -m pytest tests/scenarios -s
 ```
+
+Alternatively, set `CS_BEARER_TOKEN` to the access token of an existing user linked to `CUST-001`.
 
 Each run writes its results to `docs/evidence/`.
 

@@ -94,6 +94,15 @@ def require_str(event: dict, field: str, *, pattern: re.Pattern | None = None, m
     return value
 
 
+CUSTOMER_ID = re.compile(r"CUST-\d{3,10}")
+
+
+def require_customer_id(event: dict, field: str = "customer_id") -> str:
+    """The signed-in customer's ID. The Gateway's Cedar policy only lets a call through when
+    this matches the `customer_id` claim in the caller's token, so it identifies the caller."""
+    return require_str(event, field, pattern=CUSTOMER_ID, max_len=15, normalize=lambda v: v.strip().upper())
+
+
 def require_int(event: dict, field: str, *, minimum: int, maximum: int) -> int:
     value = event.get(field)
     # bool is a subclass of int; a float is accepted only if it is a whole number.

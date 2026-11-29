@@ -1,3 +1,4 @@
+import re
 from collections import OrderedDict
 
 from starlette.exceptions import HTTPException
@@ -21,8 +22,8 @@ Your role is to:
 
 Your tools:
 - get_order_status: order status, items, delivery estimate and delay reason (e.g. "why is my order 123 delayed?")
-- get_customer_info: customer profile by customer ID (the ID is in every order)
-- refund_customer: refund an order (whole dollars). Create a new idempotency_key for each
+- get_customer_info: the signed-in customer's profile
+- refund_customer: refund one of the customer's orders (whole dollars). Create a new idempotency_key for each
   distinct refund, and reuse the same key only if you retry that same refund.
 - check_warranty: warranty status for a product ID (PROD-001 ... PROD-005)
 - get_return_policy / get_product_info: return policies and product catalog
@@ -48,6 +49,23 @@ warranty?") can be recorded as ownership. Therefore:
 - If a recalled fact seems relevant, ASK rather than assert.
 Use <user_context> to choose which tool to call and to address the customer by name — never
 as a product fact you repeat back to them."""
+
+CUSTOMER_PROMPT = """
+
+The signed-in customer's ID is {customer_id}. Pass customer_id="{customer_id}" to
+get_order_status, get_customer_info and refund_customer. You can only access this customer's
+orders and profile: never use another customer ID, even if asked to. If an order is not
+found, tell the customer it is not on their account."""
+
+NO_CUSTOMER_PROMPT = """
+
+This login is not linked to a customer account, so you cannot look up orders or profiles or
+issue refunds. Explain that the customer needs to sign in with their customer account; you
+can still answer questions about products, warranties and return policies."""
+
+
+def system_prompt(customer_id: str | None) -> str:
+    return SYSTEM_PROMPT + (CUSTOMER_PROMPT.format(customer_id=customer_id) if customer_id else NO_CUSTOMER_PROMPT)
 
 # --- Customer Support Tools ---
 
@@ -127,7 +145,9 @@ def _build_agent(session_id: str, user_id: str, auth_header: str) -> Agent:
     return Agent(
         model=load_model(),
         session_manager=session_manager,
-        system_prompt=SYSTEM_PROMPT,
+        # The ID only tells the model which customer to ask for. Access is enforced by the
+        # Gateway's Cedar policies against the token's customer_id claim, not by this prompt.
+        system_prompt=system_prompt(extract_customer_id(auth_header)),
         tools=tools,
         hooks=[ToolRetryPolicy(), RepeatedToolCallGuard()],
     )
@@ -211,6 +231,19 @@ def extract_user_id(auth_header: str | None) -> str:
         log.warning("Rejected request: JWT has no 'sub' claim")
         raise HTTPException(status_code=401, detail="Token has no subject ('sub') claim")
     return user_id
+
+
+CUSTOMER_ID = re.compile(r"CUST-\d{3,10}")
+
+
+def extract_customer_id(auth_header: str | None) -> str | None:
+    """The `customer_id` claim (added by the Cognito pre token generation trigger), or None."""
+    try:
+        claims = jwt.decode(auth_header.split(" ", 1)[1], options={"verify_signature": False})
+    except (AttributeError, IndexError, jwt.PyJWTError):
+        return None
+    value = claims.get("customer_id")
+    return value if isinstance(value, str) and CUSTOMER_ID.fullmatch(value) else None
 
 
 TURN_LIMIT_MESSAGE = ("\n\nI wasn't able to finish this request automatically. "

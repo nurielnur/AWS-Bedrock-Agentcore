@@ -60,3 +60,21 @@ def test_refund_schema_requires_an_idempotency_key():
     schema = json.loads((ROOT / "app/CustomerSupport/tool/refund_customer_schema.json").read_text())[0]
     assert "idempotency_key" in schema["inputSchema"]["required"]
     assert schema["inputSchema"]["properties"]["amount"]["type"] == "integer"  # Cedar compares integers
+
+
+CUSTOMER_TOOLS = {"OrderStatus___get_order_status", "CustomerInfo___get_customer_info", "RefundCustomer___refund_customer"}
+OWNERSHIP = 'principal.hasTag("customer_id") && context.input.customer_id == principal.getTag("customer_id")'
+
+
+def test_customer_data_policies_require_the_callers_own_customer_id():
+    for policy in POLICIES:
+        if policy_actions()[policy["name"]] & CUSTOMER_TOOLS:
+            assert OWNERSHIP in policy["statement"], policy["name"]
+            assert policy["validationMode"] == "FAIL_ON_ANY_FINDINGS", policy["name"]
+
+
+def test_customer_data_tools_require_a_customer_id():
+    for target in GATEWAY["targets"]:
+        for tool in json.loads((ROOT / target["lambdaFunctionArn"]["toolSchemaFile"]).read_text()):
+            if f"{target['name']}___{tool['name']}" in CUSTOMER_TOOLS:
+                assert "customer_id" in tool["inputSchema"]["required"], tool["name"]

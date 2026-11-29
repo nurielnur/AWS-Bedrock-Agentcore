@@ -17,6 +17,7 @@ order's running refunded total are written in ONE DynamoDB transaction:
 Limits (defense in depth; the Gateway Cedar policy is the primary control):
 - 1 <= amount <= MAX_REFUND_DOLLARS (default 1000)
 - total refunds for an order can never exceed the order total
+- the order must belong to the caller (`customer_id`, matched to the token by Cedar)
 """
 
 import hashlib
@@ -32,13 +33,14 @@ from .common import (
     ToolError,
     cents_to_dollars,
     log_event,
+    require_customer_id,
     require_int,
     require_str,
     table,
     to_plain,
     tool_handler,
 )
-from .orders import ORDER_ID, normalize_order_id
+from .orders import ORDER_ID, normalize_order_id, owned_order
 
 IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9._:-]{1,64}")
 REFUNDABLE_STATUSES = {"DELIVERED", "DELAYED", "SHIPPED", "PROCESSING"}
@@ -71,8 +73,9 @@ def _get_refund(refunds_table, key: str) -> dict | None:
     return refunds_table.get_item(Key={"idempotency_key": key}, ConsistentRead=True).get("Item")
 
 
-def _replay(existing: dict, fingerprint: str, key: str) -> dict:
-    if existing.get("request_fingerprint") != fingerprint:
+def _replay(existing: dict, fingerprint: str, key: str, customer_id: str) -> dict:
+    # Another customer's key is treated like a reused key, so it reveals nothing about their refund.
+    if existing.get("request_fingerprint") != fingerprint or existing.get("customer_id") != customer_id:
         raise ToolError(
             "IDEMPOTENCY_KEY_REUSED",
             f"Idempotency key {key!r} was already used for a different refund request. "
@@ -89,6 +92,7 @@ def handler(event: dict, context) -> dict:
     amount = require_int(event, "amount", minimum=1, maximum=max_refund_dollars())
     reason = require_str(event, "reason", max_len=500)
     key = require_str(event, "idempotency_key", pattern=IDEMPOTENCY_KEY, max_len=64)
+    customer_id = require_customer_id(event)
     fingerprint = request_fingerprint(order_id, amount, reason)
 
     refunds, orders = table("REFUNDS_TABLE"), table("ORDERS_TABLE")
@@ -96,11 +100,10 @@ def handler(event: dict, context) -> dict:
     # Fast path: a retry of an operation that already succeeded.
     existing = _get_refund(refunds, key)
     if existing:
-        return _replay(existing, fingerprint, key)
+        return _replay(existing, fingerprint, key, customer_id)
 
-    order = orders.get_item(Key={"order_id": order_id}, ConsistentRead=True).get("Item")
-    if not order:
-        raise ToolError("ORDER_NOT_FOUND", f"No order found with ID {order_id}.")
+    order = owned_order(orders.get_item(Key={"order_id": order_id}, ConsistentRead=True).get("Item"),
+                        order_id, customer_id)
     if order.get("status") not in REFUNDABLE_STATUSES:
         raise ToolError("ORDER_NOT_REFUNDABLE", f"Order {order_id} has status {order.get('status')} and cannot be refunded.")
 
@@ -117,7 +120,7 @@ def handler(event: dict, context) -> dict:
         "idempotency_key": key,
         "refund_id": f"RF-{uuid.uuid4().hex[:12].upper()}",
         "order_id": order_id,
-        "customer_id": order.get("customer_id"),
+        "customer_id": customer_id,
         "amount_cents": amount_cents,
         "reason": reason,
         "status": "APPROVED",
@@ -153,7 +156,7 @@ def handler(event: dict, context) -> dict:
             # A concurrent request with the same key won the race: return its result.
             winner = _get_refund(refunds, key)
             if winner:
-                return _replay(winner, fingerprint, key)
+                return _replay(winner, fingerprint, key, customer_id)
         if len(reasons) > 1 and reasons[1] == "ConditionalCheckFailed":
             raise ToolError("CONCURRENT_UPDATE", f"Order {order_id} was updated at the same time. Please retry.",
                             retryable=True) from e

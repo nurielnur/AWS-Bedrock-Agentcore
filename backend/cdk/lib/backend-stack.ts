@@ -35,6 +35,14 @@ export const FUNCTION_NAMES = {
 
 export const MAX_REFUND_DOLLARS = 1000;
 
+/** Cognito pre token generation trigger that adds the customer_id claim. */
+export const PRE_TOKEN_FUNCTION_NAME = 'cs-pre-token-generation';
+
+export interface BackendStackProps extends cdk.StackProps {
+  /** Cognito user pool that issues the tokens for the Runtime and Gateway (it invokes the trigger). */
+  readonly userPoolId: string;
+}
+
 interface ToolFunctionProps {
   functionName: string;
   handler: string;
@@ -42,10 +50,22 @@ interface ToolFunctionProps {
   environment?: Record<string, string>;
 }
 
+/** Fixed role name so agentcore.json can reference a stable ARN. */
+export const AGENT_RUNTIME_ROLE_NAME = 'CustomerSupportAgentRuntimeRole';
+/** The only model the agent uses (app/CustomerSupport/model/load.py). */
+export const AGENT_MODEL_ID = 'amazon.nova-2-lite-v1:0';
+export const AGENT_INFERENCE_PROFILE_ID = `eu.${AGENT_MODEL_ID}`;
+/** Regions the EU cross-region inference profile routes to (aws bedrock get-inference-profile). */
+export const INFERENCE_PROFILE_REGIONS = ['eu-north-1', 'eu-west-1', 'eu-west-3', 'eu-central-1', 'eu-south-1', 'eu-south-2'];
+/** Memory namespaces the agent reads (app/CustomerSupport/memory/session.py). */
+export const AGENT_MEMORY_NAMESPACES = ['/users/*/preferences', '/summaries/*/*'];
+
 export class BackendStack extends cdk.Stack {
   public readonly functions: Record<keyof typeof FUNCTION_NAMES, lambda.Function>;
+  public readonly agentRuntimeRole: iam.Role;
+  public readonly preTokenFunction: lambda.Function;
 
-  constructor(scope: Construct, id: string, props?: cdk.StackProps) {
+  constructor(scope: Construct, id: string, props: BackendStackProps) {
     super(scope, id, props);
 
     // --- Tables -------------------------------------------------------------------------
@@ -119,11 +139,23 @@ export class BackendStack extends cdk.Stack {
 
     this.functions = { orderStatus, customerInfo, refundCustomer, checkWarranty };
 
+    // --- Identity: customer_id claim ---------------------------------------------------------
+    // Cognito calls this trigger for every token. The user pool (in the Cognito prerequisites
+    // stack, backend/cognito/user-pool.yaml) references it by its fixed name.
+    this.preTokenFunction = this.preTokenGenerationFunction(props.userPoolId);
+
     // --- Seed demo data -------------------------------------------------------------------
     this.seed(orders, seedData.orders, 'order_id');
     this.seed(customers, seedData.customers, 'customer_id');
 
+    // --- Agent runtime execution role ----------------------------------------------------
+    // Replaces the broad role @aws/agentcore-cdk generates (see DESIGN_DECISIONS 12a).
+    // agentcore.json references it by its fixed name through runtimes[].executionRoleArn.
+    this.agentRuntimeRole = this.agentRuntimeExecutionRole();
+
     // --- Outputs --------------------------------------------------------------------------
+    new cdk.CfnOutput(this, 'AgentRuntimeRoleArn', { value: this.agentRuntimeRole.roleArn });
+    new cdk.CfnOutput(this, 'PreTokenFunctionArn', { value: this.preTokenFunction.functionArn });
     for (const [name, fn] of Object.entries(this.functions)) {
       new cdk.CfnOutput(this, `${name}FunctionArn`, { value: fn.functionArn });
     }
@@ -165,6 +197,114 @@ export class BackendStack extends cdk.Stack {
       tracing: lambda.Tracing.ACTIVE, // X-Ray spans for the observability investigation
       environment: props.environment,
     });
+  }
+
+  /** Pre token generation trigger: no AWS permissions beyond its own logs. */
+  private preTokenGenerationFunction(userPoolId: string): lambda.Function {
+    const logGroup = new logs.LogGroup(this, 'PreTokenLogs', {
+      logGroupName: `/aws/lambda/${PRE_TOKEN_FUNCTION_NAME}`,
+      retention: logs.RetentionDays.ONE_MONTH,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+    });
+    const role = new iam.Role(this, 'PreTokenRole', {
+      assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
+      description: `Cognito trigger role for ${PRE_TOKEN_FUNCTION_NAME}`,
+    });
+    role.addToPolicy(new iam.PolicyStatement({
+      actions: ['logs:CreateLogStream', 'logs:PutLogEvents'],
+      resources: [logGroup.logGroupArn],
+    }));
+
+    const fn = new lambda.Function(this, 'PreTokenFunction', {
+      functionName: PRE_TOKEN_FUNCTION_NAME,
+      description: 'Cognito pre token generation: adds the customer_id claim',
+      runtime: lambda.Runtime.PYTHON_3_13,
+      architecture: lambda.Architecture.ARM_64,
+      handler: 'auth.pre_token_generation.handler',
+      code: lambda.Code.fromAsset(lambdaSource, { exclude: ['**/__pycache__', '**/*.pyc'] }),
+      memorySize: 128,
+      timeout: cdk.Duration.seconds(5), // Cognito waits at most 5 s for a trigger
+      role,
+      logGroup,
+      loggingFormat: lambda.LoggingFormat.JSON,
+    });
+    // Only this user pool may invoke it.
+    fn.addPermission('CognitoInvoke', {
+      principal: new iam.ServicePrincipal('cognito-idp.amazonaws.com'),
+      sourceAccount: this.account,
+      sourceArn: `arn:aws:cognito-idp:${this.region}:${this.account}:userpool/${userPoolId}`,
+    });
+    return fn;
+  }
+
+  /**
+   * Least-privilege role for the AgentCore Runtime. Compared with the generated role it drops
+   * configuration-bundle CRUD, API-key/OAuth token retrieval, Identity secrets, memory-record
+   * deletion and the facts namespace, and scopes model access to Nova 2 Lite only.
+   */
+  private agentRuntimeExecutionRole(): iam.Role {
+    const { account, region } = this;
+    // The memory is created by the AgentCore stack after this one, so its ID suffix is unknown here.
+    const memoryArn = `arn:aws:bedrock-agentcore:${region}:${account}:memory/CustomerSupport_SharedMemory-*`;
+
+    const role = new iam.Role(this, 'AgentRuntimeRole', {
+      roleName: AGENT_RUNTIME_ROLE_NAME,
+      description: 'Least-privilege execution role for the CustomerSupport AgentCore Runtime',
+      // Confused-deputy protection: only AgentCore in this account and region may assume it.
+      assumedBy: new iam.ServicePrincipal('bedrock-agentcore.amazonaws.com').withConditions({
+        StringEquals: { 'aws:SourceAccount': account },
+        ArnLike: { 'aws:SourceArn': `arn:aws:bedrock-agentcore:${region}:${account}:*` },
+      }),
+    });
+
+    const statements = [
+      // Model: Nova 2 Lite through the EU inference profile, and the foundation model in each
+      // region that profile can route to.
+      new iam.PolicyStatement({
+        sid: 'InvokeNova2Lite',
+        actions: ['bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream', 'bedrock:CountTokens'],
+        resources: [
+          `arn:aws:bedrock:${region}:${account}:inference-profile/${AGENT_INFERENCE_PROFILE_ID}`,
+          ...INFERENCE_PROFILE_REGIONS.map((r) => `arn:aws:bedrock:${r}::foundation-model/${AGENT_MODEL_ID}`),
+        ],
+      }),
+      // Runtime logs and OpenTelemetry output.
+      new iam.PolicyStatement({
+        sid: 'RuntimeLogs',
+        actions: ['logs:CreateLogGroup', 'logs:CreateLogStream', 'logs:DescribeLogStreams',
+          'logs:PutLogEvents', 'logs:FilterLogEvents', 'logs:GetLogEvents', 'logs:PutResourcePolicy'],
+        resources: [`arn:aws:logs:${region}:${account}:log-group:/aws/bedrock-agentcore/runtimes/*`],
+      }),
+      // These actions do not support resource-level permissions.
+      new iam.PolicyStatement({
+        sid: 'TracesAndLogDiscovery',
+        actions: ['xray:PutTraceSegments', 'xray:PutTelemetryRecords', 'logs:DescribeLogGroups'],
+        resources: ['*'],
+      }),
+      // Short-term memory, used by the Strands session manager (DeleteEvent: message updates).
+      new iam.PolicyStatement({
+        sid: 'SessionEvents',
+        actions: ['bedrock-agentcore:CreateEvent', 'bedrock-agentcore:GetEvent', 'bedrock-agentcore:ListEvents',
+          'bedrock-agentcore:DeleteEvent', 'bedrock-agentcore:GetMemory'],
+        resources: [memoryArn],
+      }),
+      // Long-term memory: read only, and only the namespaces the agent retrieves.
+      ...['bedrock-agentcore:namespace', 'bedrock-agentcore:namespacePath'].map((key, i) =>
+        new iam.PolicyStatement({
+          sid: `RetrieveMemoryRecords${i}`,
+          actions: ['bedrock-agentcore:RetrieveMemoryRecords', 'bedrock-agentcore:ListMemoryRecords'],
+          resources: [memoryArn],
+          conditions: { StringLike: { [key]: AGENT_MEMORY_NAMESPACES } },
+        })),
+      // Workload identity for the runtime itself (no credential providers or secrets).
+      new iam.PolicyStatement({
+        sid: 'WorkloadIdentity',
+        actions: ['bedrock-agentcore:CreateWorkloadIdentity', 'bedrock-agentcore:GetWorkloadAccessTokenForUserId'],
+        resources: [`arn:aws:bedrock-agentcore:${region}:${account}:workload-identity-directory/*`],
+      }),
+    ];
+    role.attachInlinePolicy(new iam.Policy(this, 'AgentRuntimePolicy', { statements }));
+    return role;
   }
 
   /** Put each seed item with a custom resource (re-applied only when the item changes). */

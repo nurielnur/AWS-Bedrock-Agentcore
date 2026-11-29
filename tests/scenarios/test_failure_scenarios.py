@@ -33,7 +33,7 @@ import pytest
 from agent_client import (EVIDENCE_DIR, TOKEN, invoke, lambda_invocations_for_trace, new_session_id,
                           wait_for_tool_spans)
 
-pytestmark = pytest.mark.skipif(not TOKEN, reason="CS_BEARER_TOKEN not set (scenario tests need a deployed agent)")
+pytestmark = pytest.mark.skipif(not TOKEN, reason="set CS_BEARER_TOKEN or CS_TEST_USERS=1 (scenario tests need a deployed agent)")
 
 EVIDENCE_FILE = EVIDENCE_DIR / "failure_scenarios.md"
 # Per-scenario results, so re-running one scenario updates its section without losing the others.

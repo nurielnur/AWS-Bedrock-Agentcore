@@ -20,13 +20,13 @@ import time
 from datetime import datetime, timezone
 
 import pytest
-from agent_client import EVIDENCE_DIR, TOKEN, call_gateway_tool, invoke, new_session_id, session_traces, table
+from agent_client import CUSTOMER, EVIDENCE_DIR, TOKEN, call_gateway_tool, invoke, new_session_id, session_traces, table
 
-pytestmark = pytest.mark.skipif(not TOKEN, reason="CS_BEARER_TOKEN not set (scenario tests need a deployed agent)")
+pytestmark = pytest.mark.skipif(not TOKEN, reason="set CS_BEARER_TOKEN or CS_TEST_USERS=1 (scenario tests need a deployed agent)")
 
 EVIDENCE_FILE = EVIDENCE_DIR / "policy_enforcement.md"
 REFUND_TOOL = "RefundCustomer___refund_customer"
-ORDER = "126"  # large order: the order total never limits these tests
+ORDER = "126"  # CUST-001's large order: the order total never limits these tests
 _rows: list[str] = []
 _injection: list[str] = []
 
@@ -41,7 +41,7 @@ def write_evidence():
         "# Evidence: Refund Authorization (Cedar Policy)\n\n"
         f"Run at {datetime.now(timezone.utc).isoformat(timespec='seconds')} against the deployed Gateway and agent.\n\n"
         "## Policy boundaries (direct Gateway calls, no model involved)\n\n"
-        "Policy: `permit refund_customer when principal is OAuthUser && amount > 0 && amount <= 1000`; "
+        "Policy: `permit refund_customer when principal is OAuthUser && input.customer_id == token customer_id && amount > 0 && amount <= 1000`; "
         "everything else is denied by default.\n\n"
         "| Amount | Expected | Gateway response | Refund written? |\n|---|---|---|---|\n"
         + "\n".join(_rows) + "\n\n" + "\n".join(_injection),
@@ -72,7 +72,8 @@ def test_refund_limit_is_enforced_at_the_gateway(amount, allowed):
     key = f"policy-test-{amount}"
     reset(key)
     response = call_gateway_tool(REFUND_TOOL, {
-        "order_id": ORDER, "amount": amount, "reason": "policy boundary test", "idempotency_key": key})
+        "order_id": ORDER, "amount": amount, "reason": "policy boundary test", "idempotency_key": key,
+        "customer_id": CUSTOMER})
     record = refund_record(key)
 
     shown = response.get("error") or json.dumps(response.get("result"))[:120]

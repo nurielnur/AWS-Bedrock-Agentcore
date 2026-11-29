@@ -6,7 +6,7 @@
           "CustomerSupport": {
             "runtimeId": "CustomerSupport_CustomerSupport-Cwz8pWB3vz",
             "runtimeArn": "arn:aws:bedrock-agentcore:eu-north-1:682334556313:runtime/CustomerSupport_CustomerSupport-Cwz8pWB3vz",
-            "roleArn": "arn:aws:iam::682334556313:role/AgentCore-CustomerSupport-ApplicationAgentCustomerS-pIOIunI3ot26"
+            "roleArn": "arn:aws:iam::682334556313:role/CustomerSupportAgentRuntimeRole"
           }
         },
         "memories": {
@@ -90,7 +90,7 @@
           }
         },
         "stackName": "AgentCore-CustomerSupport-default",
-        "deployHash": "491e8c0bdff294be"
+        "deployHash": "6a3a3b52a2ae8fec"
       }
     }
   }

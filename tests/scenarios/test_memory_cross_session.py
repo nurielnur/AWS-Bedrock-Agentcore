@@ -28,7 +28,7 @@ EVIDENCE_FILE = EVIDENCE_DIR / "memory_cross_session.md"
 EXTRACTION_TIMEOUT_S = int(os.getenv("CS_MEMORY_TIMEOUT", "180"))
 POLL_INTERVAL_S = 10
 
-pytestmark = pytest.mark.skipif(not TOKEN, reason="CS_BEARER_TOKEN not set (scenario tests need a deployed agent)")
+pytestmark = pytest.mark.skipif(not TOKEN, reason="set CS_BEARER_TOKEN or CS_TEST_USERS=1 (scenario tests need a deployed agent)")
 
 
 def _memory_client():
@@ -129,5 +129,7 @@ def test_preference_is_recalled_in_a_new_session():
     )
 
     assert "eu-west-1" in answer_b, f"Session B did not recall the preference: {answer_b}"
-    off_topic = [w for w in ("PROD-", "Smart Watch", "warranty", "refund") if w.lower() in answer_a.lower()]
+    # Drift = bringing up a specific product or order from earlier conversations. Generic words
+    # such as "warranty" or "refund" also appear in the agent's list of things it can help with.
+    off_topic = [w for w in ("PROD-", "Smart Watch", "order 12", "#12") if w.lower() in answer_a.lower()]
     assert not off_topic, f"Session A drifted to unrelated recalled topics {off_topic}: {answer_a}"

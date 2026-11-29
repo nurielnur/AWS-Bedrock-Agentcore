@@ -1,7 +1,7 @@
 # Design Decisions
 
 This document explains the main technical choices in the Customer Support Agent: what was chosen, what alternatives
-were considered, and why. It is updated as each phase of [PLAN.md](PLAN.md) is completed.
+were considered, and why.
 
 Status legend: **Implemented** = in the current code/config. **Planned** = decided, not yet built.
 
@@ -46,7 +46,7 @@ Status legend: **Implemented** = in the current code/config. **Planned** = decid
 - EU inference profile keeps inference inside EU regions, matching the deployment region (`eu-north-1`).
 - Accessed through the runtime IAM role, so no model API keys are stored.
 
-> Trade-off: a smaller model is more likely to pick the wrong tool or loop. This is mitigated by clear tool descriptions, a loop guard (Planned, PLAN 3.4), and server-side policy enforcement that does not depend on model behavior.
+> Trade-off: a smaller model is more likely to pick the wrong tool or loop. This is mitigated by clear tool descriptions, a loop guard (section 9a), and server-side policy enforcement that does not depend on model behavior.
 
 ## 4. Tool Exposure: AgentCore Gateway + MCP with Lambda Targets
 
@@ -113,7 +113,9 @@ Every tool returns `{"status": "ok", ...}` or `{"status": "error", "error": {"co
 - No long-lived credentials: tokens are short-lived and validated by AgentCore against the Cognito discovery URL.
 - The same `sub` is used as the Memory `actorId`, giving per-user memory isolation.
 
-The agent decodes the JWT without verifying the signature only to read `sub`; signature verification has already been performed by the Runtime authorizer before the request reaches the code.
+**Customer identity: the `customer_id` claim.** Each Cognito user is linked to a customer record through the custom attribute `custom:customer_id` (e.g. `CUST-001`). Only an administrator can set it: both app clients have `WriteAttributes: [email]`, so a user cannot change their own ID. A pre token generation trigger (`backend/lambdas/auth/pre_token_generation.py`, event version V2_0, available on the pool's Essentials tier) copies it into the access token as the `customer_id` claim, which the Gateway's Cedar policies check (section 7a). A user without the attribute gets no claim and is denied all customer data. The user pool, its clients and the trigger wiring are in `backend/cognito/user-pool.yaml` (CloudFormation stack `agentcore-workshop-prereqs`).
+
+The agent decodes the JWT without verifying the signature only to read `sub` and `customer_id`; signature verification has already been performed by the Runtime authorizer before the request reaches the code.
 
 **Invocation input is validated before the agent runs** (`main.py`):
 - Missing or malformed bearer token, or a token without `sub` → **HTTP 401**. There is no fallback to `email` or a default user, so memory is always keyed by the stable subject and a request can never fall into another user's or a shared namespace.
@@ -141,10 +143,10 @@ The agent decodes the JWT without verifying the signature only to read `sub`; si
 
 | Policy | Rule | Validation |
 |---|---|---|
-| `refund_limit_policy` | permit `refund_customer` when principal is an `OAuthUser` and `0 < amount <= 1000` | `FAIL_ON_ANY_FINDINGS` |
-| `order_status_policy` | permit `get_order_status` for any `OAuthUser` | `IGNORE_ALL_FINDINGS` |
-| `customer_info_policy` | permit `get_customer_info` for any `OAuthUser` | `IGNORE_ALL_FINDINGS` |
-| `warranty_check_policy` | permit `check_warranty` for any `OAuthUser` | `IGNORE_ALL_FINDINGS` |
+| `refund_limit_policy` | permit `refund_customer` when the input `customer_id` is the caller's own and `0 < amount <= 1000` | `FAIL_ON_ANY_FINDINGS` |
+| `order_status_policy` | permit `get_order_status` when the input `customer_id` is the caller's own | `FAIL_ON_ANY_FINDINGS` |
+| `customer_info_policy` | permit `get_customer_info` when the input `customer_id` is the caller's own | `FAIL_ON_ANY_FINDINGS` |
+| `warranty_check_policy` | permit `check_warranty` for any `OAuthUser` (public product data) | `IGNORE_ALL_FINDINGS` |
 | *(default)* | everything not permitted is denied, so `amount > 1000` → DENY | |
 
 - **Inclusive limit.** The requirement is "≤ $1,000 → ALLOW", so the rule is `<= 1000`; exactly $1,000 is allowed.
@@ -152,11 +154,36 @@ The agent decodes the JWT without verifying the signature only to read `sub`; si
 - **Authenticated principals only.** Refunds, like warranty checks, require a user identity from Cognito.
 - **Reason policy removed.** An earlier `forbid` rule denied any refund whose reason did not contain "defective". It blocked valid refunds under $1,000 (e.g. "wrong product") and made the $5,000 DENY ambiguous (denied for the reason, not the amount). The refund Lambda validates the reason instead (required, at most 500 characters).
 
-**Policy validation modes.** The refund policy, which controls money, uses the strictest mode: a deploy fails if the policy analyzer reports any finding. The three read-only lookup policies use `IGNORE_ALL_FINDINGS` because the analyzer correctly reports them as *overly permissive*: any authenticated user may call them for any ID. This was a deliberate trade-off:
+**Policy validation modes.** Every policy that touches customer data uses the strictest mode: a deploy fails if the policy analyzer reports any finding. Only `warranty_check_policy` uses `IGNORE_ALL_FINDINGS`, because the analyzer correctly reports it as *overly permissive* (any authenticated user, any product). That is intended: the warranty catalog is public product data. Adding a meaningless condition only to pass the analyzer was rejected, because it would hide the finding without fixing it.
 
-> **Known limitation: no per-customer data isolation.** Nothing links a Cognito user to a `customer_id`, so any authenticated user can look up any order or customer profile. Refunds are still bounded by the Cedar limit and the order total. **Planned fix (PLAN 5.7):** add a `customer_id` claim to Cognito users; permit `get_customer_info` only when `context.input.customer_id` matches the token's claim; have the order and refund Lambdas check that the order belongs to the caller. With those conditions the lookup policies can return to `FAIL_ON_ANY_FINDINGS`.
->
-> Adding a meaningless condition only to pass the analyzer was rejected: it would hide the finding without fixing it.
+### 7a. Per-customer data isolation
+
+**Status:** Implemented (evidence: `docs/evidence/customer_isolation.md`)
+
+**Choice:** two layers, both outside the model's control.
+
+1. **Cedar at the Gateway** checks the *identity*. The order, customer and refund tools take a required `customer_id` argument, and each policy permits the call only when
+
+   ```cedar
+   principal.hasTag("customer_id") && context.input.customer_id == principal.getTag("customer_id")
+   ```
+
+   The token's claims are the principal's tags. A call for another customer, or from a login without the claim, is denied before any Lambda runs.
+2. **The Lambdas** check *ownership*, which Cedar cannot see: an order ID does not say whose order it is. `get_order_status` and `refund_customer` load the order and answer `ORDER_NOT_FOUND` unless `order.customer_id` equals the (Cedar-verified) `customer_id`. Someone else's order looks exactly like a missing one, so order IDs cannot be probed. A refund idempotency key used by another customer is rejected as a reused key, without revealing that refund.
+
+The agent is told the signed-in customer's ID in its system prompt, so it passes the right one. That is only for usability: a prompt-injected agent that passes another ID is denied by Cedar.
+
+**Alternatives:**
+- *A Gateway request interceptor* that decodes the JWT and injects the caller's ID into every tool call. It also works, but adds a Lambda on the hot path of every tool call, and the policy would no longer show the rule.
+- *Checking ownership only in the Lambdas*: a Lambda target does not receive the caller's token, so it cannot know who is calling.
+
+**Why:**
+- The deny is deterministic and auditable in `agentcore.json`, and the lookup policies are now strict enough to pass the analyzer with no findings.
+- Defense in depth: even a misconfigured policy would not expose another customer's orders, because the Lambdas check ownership.
+
+**Trade-offs:**
+- Machine (client-credentials) tokens have no `customer_id` claim, so a backend job such as the `OrderResearch` harness experiment can no longer read customer data through this Gateway. That is the safe default; a job that needs it would get its own policy.
+- Linking a login to a customer is an administrator action (`aws cognito-idp admin-update-user-attributes`).
 
 **Alternatives:** Limit checks in the system prompt; checks only inside the Lambda.
 
@@ -169,7 +196,7 @@ The agent decodes the JWT without verifying the signature only to read `sub`; si
 
 ## 8. Memory: AgentCore Memory with USER_PREFERENCE + SEMANTIC + SUMMARIZATION
 
-**Status:** Implemented (live cross-session evidence pending deploy, PLAN 4.1)
+**Status:** Implemented (evidence: `docs/evidence/memory_cross_session.md`)
 
 **Choice:** `SharedMemory` with three long-term strategies and 30-day event expiry:
 
@@ -282,7 +309,7 @@ SEMANTIC facts score about the same for every query, so no threshold can separat
 - **One trace ID end to end.** The X-Ray trace ID propagates from the agent through the Gateway into the Lambda (`Root=1-<8>-<24>` in the Lambda's platform logs equals the agent's trace ID). An agent span can therefore be joined to the exact Lambda invocations behind it, which is what turns "the tool failed" into a root cause.
 - ToolSelectionAccuracy directly surfaces the "wrong tool selection" failure scenario.
 
-**Findings from the failure investigation (PLAN 6, `docs/evidence/failure_scenarios.md`):**
+**Findings from the failure investigation (`docs/evidence/failure_scenarios.md`):**
 - **The Gateway masks backend failures.** A Lambda timeout and a Lambda crash both reach the agent as the same `"An internal error occurred. Please retry later."`. The agent trace alone cannot tell them apart. The distinguishing signals are the span duration (~10 s vs a few ms) and, decisively, the Lambda's own record for the same trace (`platform.runtimeDone status: timeout` vs `errorType: InjectedFault` with a stack trace).
 - **Retries are visible as repeated spans with the same tool-call ID.** Three `execute_tool` spans sharing `gen_ai.tool.call.id` mean one model request, retried twice by `ToolRetryPolicy`. Distinct IDs with identical input mean the model itself is repeating (a loop).
 - **Span IDs are not unique across sessions.** The same span ID (`f85c8a23a696aa99`) appeared in two different traces, likely because each session's fresh runtime starts its ID generator in the same state. Spans must always be referenced as trace ID + span ID.
@@ -305,7 +332,7 @@ SEMANTIC facts score about the same for every query, so no threshold can separat
 
 ## 12. Least Privilege for Tool Functions
 
-**Status:** Implemented (backend); agent runtime role Planned (PLAN 5.3)
+**Status:** Implemented
 
 **Choice:** Each tool Lambda has its own IAM role with only:
 
@@ -323,23 +350,30 @@ All of them get `logs:CreateLogStream`/`PutLogEvents` on **their own log group o
 - The managed `AWSLambdaBasicExecutionRole` is deliberately not used: it allows writing to any log group in the account.
 - These permissions are checked automatically by `backend/cdk/test/backend-stack.test.ts`, so a broadened grant fails the build.
 
-### 12a. Agent runtime role (generated by `@aws/agentcore-cdk`)
+### 12a. Agent runtime role
 
-Reviewed on 2026-11-27 (`aws iam get-role-policy`):
+**Choice:** the runtime uses a custom role, `CustomerSupportAgentRuntimeRole`, defined in the backend stack and referenced from `agentcore.json` (`runtimes[].executionRoleArn`), instead of the role `@aws/agentcore-cdk` generates.
 
-| Grant | Scope | Assessment |
-|---|---|---|
-| Memory read/write | `SharedMemory` only; retrieval conditioned | ✅ appropriate |
-| Logs | `/aws/bedrock-agentcore/runtimes/*` log groups | ✅ appropriate |
-| X-Ray, `logs:DescribeLogGroups` | `*` | ✅ required by the services (no resource-level scoping) |
-| `bedrock:InvokeModel*` | any foundation model and inference profile, any region | ⚠️ broader than needed: only `eu.amazon.nova-2-lite-v1:0` is used |
-| Configuration bundle CRUD | all bundles | ⚠️ unused: the project has no config bundles |
-| `DeleteEvent`, `DeleteMemoryRecord` | `SharedMemory` | ⚠️ unused by the agent |
-| API-key / OAuth token retrieval, Identity secrets | all providers | ⚠️ unused: the agent forwards the user's JWT to the Gateway |
+The generated role was reviewed on 2026-11-27 (`aws iam get-role-policy`) and compared with what the agent actually calls:
 
-No credentials are stored in the agent: model access, memory and logging all use this role's temporary credentials.
+| Grant in the generated role | Custom role |
+|---|---|
+| `bedrock:InvokeModel*` on any foundation model and inference profile, any region | Only `eu.amazon.nova-2-lite-v1:0` and the six EU foundation-model ARNs that profile routes to |
+| Memory: events and record retrieval on `SharedMemory` | Kept: `CreateEvent`, `GetEvent`, `ListEvents`, `GetMemory`, and `DeleteEvent` (the Strands session manager deletes an event when it updates a message) |
+| Long-term retrieval in `/users/*/facts`, `/users/*/preferences`, `/summaries/*/*` | Read only, and only the namespaces the agent retrieves: preferences and summaries, not facts |
+| `DeleteMemoryRecord`, `GetMemoryRecord`, `ListActors`, `ListSessions` | Dropped: never called |
+| Configuration bundle CRUD | Dropped: the project has no config bundles |
+| API-key / OAuth token retrieval and Identity secrets in Secrets Manager | Dropped: the agent forwards the user's JWT to the Gateway and holds no credentials |
+| Runtime log groups, X-Ray, `logs:DescribeLogGroups` | Kept unchanged (the X-Ray and `DescribeLogGroups` actions have no resource-level permissions) |
+| Trust: `bedrock-agentcore.amazonaws.com` | Same service, plus `aws:SourceAccount` / `aws:SourceArn` conditions against the confused-deputy problem |
 
-**Planned tightening (PLAN 5.3):** supply a custom role through the runtime's `executionRoleArn`, keeping only the ✅ rows and scoping `bedrock:InvokeModel*` to the Nova 2 Lite inference profile and its EU foundation-model ARNs. This is deferred until it can be validated end to end, because a missing permission would take the deployed agent down.
+**Why:**
+- A prompt-injected or misbehaving agent can only reach the one model and the memory it needs; it cannot read OAuth tokens, API keys or secrets, or delete long-term memory.
+- The role lives in the backend stack, so it is created before the runtime and the CDK tests in `backend/cdk/test/backend-stack.test.ts` fail if it is broadened.
+
+**Trade-off:** the memory ARN uses a `CustomerSupport_SharedMemory-*` wildcard, because the memory is created by the AgentCore stack after the backend stack and its ID suffix is not known in advance. Changing the model now also needs a role change.
+
+**Rollout:** the runtime was updated in place (only `RoleArn` changed; no replacement). To roll back, remove `executionRoleArn` from `agentcore.json` and redeploy.
 
 ## 13. Region: eu-north-1
 
@@ -354,7 +388,7 @@ No credentials are stored in the agent: model access, memory and logging all use
 | Topic | Options | Decision |
 |---|---|---|
 | Refund reason policy | Remove / keep as an extra rule | **Removed** (see section 7) |
-| Idempotency store | DynamoDB / in-Lambda cache | TBD (PLAN 3.1) |
-| Frontend | Keep with secrets moved out / remove | TBD (PLAN 5.1) |
+| Idempotency store | DynamoDB / in-Lambda cache | **DynamoDB** refunds ledger (section 9) |
+| Frontend | Keep with secrets moved out / remove | **Kept**; demo credentials come from environment variables |
 | Exa AI web search | Remove / keep with justification | **Removed**: unauthenticated third-party tool, not needed, and a data-exfiltration channel for a prompt-injected model |
-| `OrderResearch` harness | Keep and document / remove | TBD (PLAN 5.5) |
+| `OrderResearch` harness | Keep and document / remove | **Kept as a documented experiment**, not part of the submission (see README) |

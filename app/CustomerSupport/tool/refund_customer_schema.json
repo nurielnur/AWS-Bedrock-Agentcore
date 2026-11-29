@@ -1,7 +1,7 @@
 [
   {
     "name": "refund_customer",
-    "description": "Refund a customer for an order. Refunds are limited to whole dollars between 1 and 1000 and cannot exceed the order's remaining refundable amount; larger refunds are denied by policy. The operation is idempotent: calling it again with the same idempotency_key returns the original refund instead of creating a second one.",
+    "description": "Refund the signed-in customer for one of their orders. Refunds are limited to whole dollars between 1 and 1000 and cannot exceed the order's remaining refundable amount; larger refunds are denied by policy. The operation is idempotent: calling it again with the same idempotency_key returns the original refund instead of creating a second one.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -20,9 +20,19 @@
         "idempotency_key": {
           "type": "string",
           "description": "Unique key for this refund operation, e.g. 'operation-123' (letters, digits, . _ : -; max 64). Reuse the SAME key when retrying the same refund; use a NEW key for a different refund."
+        },
+        "customer_id": {
+          "type": "string",
+          "description": "The signed-in customer's ID, given in your instructions (e.g. 'CUST-001'). Requests for any other customer are denied."
         }
       },
-      "required": ["order_id", "amount", "reason", "idempotency_key"]
+      "required": [
+        "order_id",
+        "amount",
+        "reason",
+        "idempotency_key",
+        "customer_id"
+      ]
     }
   }
 ]

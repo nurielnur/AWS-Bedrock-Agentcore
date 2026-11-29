@@ -7,7 +7,7 @@
       "tier": "GOLD",
       "member_since": "2023-04-12",
       "preferred_contact": "email",
-      "order_ids": ["123", "124", "127"]
+      "order_ids": ["123", "124", "126", "127"]
     },
     {
       "customer_id": "CUST-002",
@@ -16,7 +16,7 @@
       "tier": "STANDARD",
       "member_since": "2025-01-30",
       "preferred_contact": "phone",
-      "order_ids": ["125", "126"]
+      "order_ids": ["125"]
     }
   ],
   "orders": [
@@ -58,7 +58,7 @@
     },
     {
       "order_id": "126",
-      "customer_id": "CUST-002",
+      "customer_id": "CUST-001",
       "status": "DELIVERED",
       "placed_at": "2026-10-15",
       "delivered_at": "2026-10-20",
